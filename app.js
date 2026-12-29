@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.5', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.5.1', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -162,7 +162,7 @@ function category(c) {
     p ? el('p', { className: 'path', textContent: 'In ' + path(p) }) : null,
     row(link('Add item', '#/add/' + c.id), link('Search', '#/search/' + c.id), link('Manage', `#/c/${c.id}/manage`)),
     below.length ? h2('Subcategories') : null, below.length ? ul(below.map(catLink)) : null,
-    items.length || !below.length ? h2('Items') : null, many, on ? el('p', { textContent: 'If you\'ve checked it, you have it.' }) : null,
+    items.length || !below.length ? h2('Items') : null, many, on ? el('p', { textContent: same(word, 'Owned') ? 'If you\'ve checked it, you have it.' : `Checked means ${word.toLowerCase()}.` }) : null,
     items.length ? list : below.length ? null : el('p', { textContent: 'Nothing yet. Lots of space!' }));
 }
 function item(i) {
@@ -290,7 +290,7 @@ function manage(c) {
       if (twinAt(state, to, name.value, c.id)) { focusNext = null; return say(name.value + ' is already here. To combine them, use Bulk edit.'); }
       edit((x, s) => { if (to && inside(c.id, s).has(to)) throw Error('You can\'t put a category inside itself. Have portable holes and bags of holding taught you nothing?'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; if (to !== (x.parent || null)) moveCat(s, x.id, to); x.sort = sort.input.value; }, 'Saved.', 'save-set');
     }, name.wrap, where.wrap, word.wrap, sort.wrap, el('button', { type: 'submit', id: 'save-set', textContent: 'Save settings' })),
-    h2('Extra fields'), el('p', { textContent: (got.length ? `The category above has you covered. The following fields already exist: ${got.join(', ')}. ` : '') + 'Every item has further fields for it\'s price, description, and a link to find it if you don\'t already have one.' }),
+    h2('Extra fields'), el('p', { textContent: (got.length ? `The category above has you covered. The following fields already exist: ${got.join(', ')}. ` : '') + 'Every item has further fields for how you got it, its price, description, notes, and a link to find it if you don\'t already have one.' }),
     own.length ? ul(own.map(f => el('div', {}, el('strong', { textContent: f }), row(
       btn('Rename ' + f, () => { const v = norm(prompt('New name for ' + f, f)); if (!v || v === f) return; if (fieldsFor(c).some(y => y !== f && same(y, v))) return say(v + ' is already there.'); edit((x, s) => { x.fields[x.fields.indexOf(f)] = v; each(s, i => { if (f in i.extra) { i.extra[v] = i.extra[f]; delete i.extra[f]; touch(i); } }); }, 'Renamed to ' + v + '.', 'new-field'); }),
       btn('Delete ' + f, () => { if (confirm(`Delete the field ${f}, and what is typed in it on every item here?`)) edit((x, s) => { x.fields = x.fields.filter(y => y !== f); each(s, i => { if (f in i.extra) { delete i.extra[f]; touch(i); } }); }, f + ' deleted.', 'new-field'); }))))) : null,
@@ -636,9 +636,9 @@ function syncPage() {
           const t = box.access; clearTimeout(timer); await saveBox(null); fetch('https://api.dropboxapi.com/2/auth/token/revoke', { method: 'POST', headers: { Authorization: 'Bearer ' + t } }).catch(() => {}); syncPage(); say('Dropbox disconnected.');
         }))
     ] : [
-      el('p', { textContent: 'You can use DropBox to keep track across your various platforms. DisPlayCase only cares about itself, so it can only see it\'s own folder.' }),
+      el('p', { textContent: 'You can use Dropbox to keep track across your various platforms. DisplayCase only cares about itself, so it can only see its own folder.' }),
       row(btn('Connect Dropbox', async () => { location.href = await askDropbox(true); }, true)),
-      h2('If Dropbox doesn\'t redirect you to this page,'), el('p', { textContent: 'Dropbox might give you a code. Bring it back here and paste it into the box below. Or... should I say... drop it in the box...' }),
+      h2('If Dropbox doesn\'t redirect you to this page'), el('p', { textContent: 'Press Get a code, and Dropbox will give you one. Bring it back here and paste it into the box below. Or... should I say... drop it in the box...' }),
       row(btn('Get a code', async () => { const w = open('', '_blank'); const u = await askDropbox(false); if (w) { w.opener = null; w.location = u; } else location.href = u; })),
       form(async () => { if (!code.value) return code.input.focus(); try { await finishLogin(code.value, false); say('Connected. Syncing.'); const ok = await sync(); syncPage(); say(ok ? 'Connected and synced.' : box?.problem); } catch (e) { say('That\'s the wrong code, or it didn\'t work. ' + e.message); } }, code.wrap, el('button', { type: 'submit', textContent: 'Connect with this code' }))
     ]));
