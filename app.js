@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.9', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '2.0', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -126,7 +126,7 @@ function field(label, value = '', opt = {}) {
   return { wrap: el('div', { className: 'f' }, el('label', { htmlFor: id, textContent: label }), input), input, get value() { return norm(input.value); } };
 }
 const btn = (t, fn, main) => el('button', { type: 'button', textContent: t, className: main ? 'main' : '', onclick: fn });
-const sub = t => el('button', { type: 'submit', className: 'main', textContent: t });
+const sub = t => el('button', { type: 'submit', className: 'main', textContent: t }), submit = sub;
 const link = (t, h, cls = 'btn', id) => { const a = el('a', { href: h, textContent: t, className: cls }); if (id) a.id = id; return a; };
 const row = (...a) => el('div', { className: 'row' }, ...a);
 const ul = a => { const u = el('ul', {}, ...a.map(x => el('li', {}, x))); u.setAttribute('role', 'list'); return u; };
@@ -152,19 +152,26 @@ const go = h => { if (location.hash === h) route(); else location.hash = h; };
 const addBtn = c => btn('Add item', () => go('#/add' + (c ? '/' + c.id : '')), true);
 const catHash = id => id ? '#/c/' + id : '#/';
 const backTo = c => c ? link('Back to ' + c.name, catHash(c.id), 'btn back') : null;
-function paged(all, make, box) {
-  let n = PAGE;
+const opened = {};
+function paged(all, make, box, key) {
+  let n = opened[key] || PAGE;
   const draw = first => {
     const parts = [ul(all.slice(0, n).map(make))];
-    if (all.length > n) parts.push(btn(`Show more, ${all.length - n} left`, () => { const at = n; n += PAGE; draw(at); }));
+    if (all.length > n) parts.push(btn(`Show more, ${all.length - n} left`, () => { const at = n; n += PAGE; if (key) opened[key] = n; draw(at); }));
     box.replaceChildren(...parts);
     if (first) box.querySelectorAll('li')[first]?.querySelector('a,input')?.focus();
   };
   draw(); return box;
 }
+/* What Show is set to on the first page. It carries through every category until it is changed or the app is closed. */
+let showing = 'all';
+const SHOWN = { own: 'owned', not: 'not owned', gone: 'you used to have' };
+const STATUS = [['all', 'Everything'], ['own', 'Owned'], ['not', 'Not owned'], ['gone', 'Used to have']];
+const visible = list => { if (showing === 'all') return list; const has = new Set(); for (const i of state.items) if (shows(i, showing)) for (const id of placesOf(i)) for (const c of line(catOf(id))) has.add(c.id); return list.filter(c => has.has(c.id)); };
+const showNote = () => showing === 'all' ? null : el('div', {}, el('p', { textContent: `Showing only ${showing === 'gone' ? 'what ' : ''}${SHOWN[showing]}.` }), row(btn('Show everything', () => { showing = 'all'; route(); say('Showing everything.'); })));
 function catLink(c) {
-  const all = inside(c.id), n = state.items.filter(i => isIn(i, all));
-  return link(`${c.name}, ${plural(n.length, 'item')}`, '#/c/' + c.id, 'big', 'l-' + c.id);
+  const all = inside(c.id), n = state.items.filter(i => isIn(i, all) && shows(i, showing)).length;
+  return link(`${c.name}, ${showing === 'all' ? plural(n, 'item') : n + ' ' + SHOWN[showing]}`, '#/c/' + c.id, 'big', 'l-' + c.id);
 }
 const itemLink = (i, here) => link([i.name, status(i), extraNames(i, here)].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
 async function setOwned(id, box) {
@@ -189,53 +196,110 @@ function home() {
   if (!state.started && !state.cats.length) return welcome();
   const top = kids(null);
   page('home', APP,
-    row(addBtn(), state.items.length ? link('Search', '#/search') : null, link('Manage', '#/manage')),
-    ...(state.items.length ? browse(top) : [catHead(), catList(top)]));
+    row(addBtn(), state.items.length ? link('Search', '#/search') : null, state.items.length ? link('Filter', '#/filter') : null, link('Manage', '#/manage')), ...browse(top));
 }
-const catHead = () => h2('Categories'), catList = top => top.length ? ul(top.map(catLink)) : el('p', { textContent: 'No categories yet. You can add them from manage.' });
-/* The Show and Sort by boxes on the first page. Only the list under them is redrawn, so focus stays in the box. The choice lasts until the app is closed. */
-let showing = 'cats', order = 'cat';
+/* The Show box. Only the list under it is redrawn, so focus stays in the box. */
 function browse(top) {
-  const show = field('Show', showing, { options: [['cats', 'Categories'], ['own', 'Owned'], ['not', 'Not owned'], ['gone', 'Used to have'], ['all', 'Everything']] });
-  const sort = field('Sort by', order, { options: [['cat', 'Category'], ['az', 'Name'], ['new', 'Newest first']] });
-  const list = el('div'); show.input.id = 'show'; sort.input.id = 'order';
-  for (const f of [show, sort]) f.wrap.querySelector('label').htmlFor = f.input.id;
+  const show = field('Show', showing, { options: STATUS }), list = el('div'); show.input.id = 'show'; show.wrap.querySelector('label').htmlFor = 'show';
   const draw = () => {
-    sort.wrap.hidden = showing === 'cats';
-    if (showing === 'cats') return list.replaceChildren(catHead(), catList(top)), '';
-    const found = state.items.filter(i => shows(i, showing)).sort(order === 'new' ? (a, b) => (b.added || 0) - (a.added || 0) : az);
-    const title = `${{ own: 'Owned', not: 'Not owned', gone: 'Used to have', all: 'Everything' }[showing]}, ${plural(found.length, 'item')}`;
-    // Owned and Not owned already say it once at the top, so it isn't repeated on every item.
-    const make = i => link([i.name, showing === 'all' || showing === 'gone' ? status(i) : '', order === 'cat' ? '' : path(catOf(i.cat)), extraNames(i)].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
-    const parts = order !== 'cat' ? [paged(found, make, el('div'))] : tree().map(([id, name]) => [name, found.filter(i => i.cat === id)]).filter(g => g[1].length).flatMap(([name, g]) => [el('h3', { textContent: name }), paged(g, make, el('div'))]);
-    list.replaceChildren(h2(title), ...(found.length ? parts : [el('p', { textContent: 'Nothing to show here.' })]));
-    return title + '.';
+    const v = views(), cats = visible(top);
+    list.replaceChildren(...[v.length ? h2('Saved filters') : null, v.length ? ul(v.map(x => link(`${x.name}, ${plural(matches(x.f).length, 'item')}`, '#/f/' + x.id, 'big', 'l-f-' + x.id))) : null,
+      h2('Categories'), cats.length ? ul(cats.map(catLink)) : el('p', { textContent: top.length ? 'Nothing to show here.' : 'No categories yet. You can add them from manage.' })].filter(Boolean));
   };
-  show.input.onchange = () => { showing = show.input.value; say(draw()); };
-  sort.input.onchange = () => { order = sort.input.value; say(draw()); };
-  draw(); return [show.wrap, sort.wrap, list];
+  show.input.onchange = () => { showing = show.input.value; draw(); const n = state.items.filter(i => shows(i, showing)).length; say(showing === 'all' ? `Everything, ${plural(n, 'item')}.` : `${plural(n, 'item')} ${SHOWN[showing]}.`); };
+  draw(); return [state.items.length ? show.wrap : null, list];
+}
+
+/* ---------- filters ----------
+   A filter is { types: [main category ids], sub: name, status, fields: [[name, value]], sort }. Saved ones sync with everything else. */
+const blank = () => ({ types: [], sub: '', status: 'all', fields: [], sort: 'cat' });
+const cleanFilter = f => ({ types: Array.isArray(f?.types) ? f.types.map(norm).filter(Boolean) : [], sub: norm(f?.sub), status: norm(f?.status) || 'all', fields: Array.isArray(f?.fields) ? f.fields.filter(Array.isArray).map(x => [norm(x[0]), norm(x[1])]).filter(x => x[0] && x[1]) : [], sort: norm(f?.sort) || 'cat' });
+const views = () => [...(state.views || [])].sort(az);
+let filter = blank();
+const SORTS = [['cat', 'Category'], ['az', 'Name'], ['new', 'Newest first'], ['high', 'Price, highest first'], ['low', 'Price, lowest first'], ['got', 'Date obtained, newest first']];
+const priceOf = i => { const m = /\d[\d,]*(\.\d+)?/.exec(i.price || ''); return m ? +m[0].replace(/,/g, '') : null; };
+const valueOf = (i, f) => { const k = Object.keys(i.extra || {}).find(x => same(x, f)); return k ? i.extra[k] : ''; };
+const inTypes = ids => { const a = new Set(); for (const id of ids) if (catOf(id)) inside(id).forEach(x => a.add(x)); return a; };
+const last2 = (a, b, x, y) => x == null || x === '' ? (y == null || y === '' ? az(a, b) : 1) : y == null || y === '' ? -1 : 0; // blanks go last
+function matches(f) {
+  const types = f.types.filter(id => catOf(id)), within = types.length ? inTypes(types) : null, extra = f.status.startsWith('in:') ? f.status.slice(3) : null;
+  const named = f.sub ? new Set(state.cats.filter(c => line(c).slice(1).some(x => same(x.name, f.sub))).map(c => c.id)) : null;
+  const a = state.items.filter(i => (!within || isIn(i, within)) && (extra ? placesOf(i).includes(extra) : shows(i, f.status)) && (!named || isIn(i, named)) && f.fields.every(([k, v]) => same(valueOf(i, k), v)));
+  if (f.sort === 'new') return a.sort((x, y) => (y.added || 0) - (x.added || 0));
+  if (f.sort === 'high' || f.sort === 'low') return a.sort((x, y) => { const p = priceOf(x), q = priceOf(y); return last2(x, y, p, q) || (f.sort === 'high' ? q - p : p - q) || az(x, y); });
+  if (f.sort === 'got') { const d = i => { const v = i.extra?.['@date']; return isDay(v) || isYear(v) ? v : ''; }; return a.sort((x, y) => last2(x, y, d(x), d(y)) || (d(y) > d(x) ? 1 : d(y) < d(x) ? -1 : az(x, y))); }
+  return a.sort(az);
+}
+const statusName = s => s.startsWith('in:') ? catOf(s.slice(3))?.name || '' : STATUS.find(x => x[0] === s)?.[1] || '';
+const describe = f => { const n = f.types.map(id => catOf(id)?.name).filter(Boolean); return [n.length ? n.length > 1 ? n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] : n[0] : 'All categories', f.status === 'all' ? '' : statusName(f.status), f.sub, ...f.fields.map(([k, v]) => `${k}: ${v}`)].filter(Boolean).join('; '); };
+function filterPage() {
+  const f = filter, tops2 = kids(null).filter(c => !secondOnly(c));
+  const boxes = tops2.map(c => { const b = el('input', { type: 'checkbox', checked: f.types.includes(c.id) }); b.onchange = () => { redo(); }; return [c.id, b, el('label', { className: 'check' }, b, c.name)]; });
+  const picked = () => boxes.filter(x => x[1].checked).map(x => x[0]);
+  const extras = state.cats.filter(c => secondOnly(c)).sort(az).map(c => ['in:' + c.id, c.name]);
+  const status = field('Status', f.status, { options: [...STATUS, ...extras] }), sub = field('Subcategory', '', { options: [['', 'Any']] }), sort = field('Sort by', f.sort, { options: SORTS });
+  const rows = el('div'); let conds = [];
+  const pool = () => matches(cleanFilter({ types: picked(), sub: sub.value, status: status.value }));
+  const uniq = a => { const m = new Map(); for (const v of a) if (norm(v) && !m.has(norm(v).toLowerCase())) m.set(norm(v).toLowerCase(), norm(v)); return [...m.values()].sort((x, y) => x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' })); };
+  const fill = (s, list, first, keep) => { if (keep && !list.some(x => same(x, keep))) list = [keep, ...list]; s.replaceChildren(...[['', first], ...list.map(x => [x, x])].map(([v, n]) => el('option', { value: v, textContent: n }))); s.value = list.find(x => same(x, keep)) || ''; };
+  const names = () => uniq(pool().flatMap(i => Object.keys(i.extra || {}).filter(k => !hidden(k))));
+  function addCond(k, v) {
+    const n = conds.length ? ' ' + (conds.length + 1) : '', a = field('Detail' + n, '', { options: [] }), b = field('Value', '', { options: [] });
+    const values = keep => { b.wrap.hidden = !a.value; b.wrap.querySelector('label').textContent = a.value || 'Value'; fill(b.input, uniq(pool().map(i => valueOf(i, a.value))), 'Any', keep); };
+    a.input.onchange = () => values(''); fill(a.input, names(), 'Any', k); values(v); conds.push({ a, b, values }); rows.append(a.wrap, b.wrap); return a;
+  }
+  function redo(first) {
+    const w = picked().length ? inTypes(picked()) : null; fill(sub.input, uniq(state.cats.filter(c => c.parent && !secondOnly(c) && (!w || w.has(c.id))).map(c => c.name)), 'Any', first ? f.sub : sub.value);
+    if (!first) for (const c of conds) { fill(c.a.input, names(), 'Any', c.a.value); c.values(c.b.value); }
+  }
+  redo(true); (f.fields.length ? f.fields : [['', '']]).forEach(x => addCond(x[0], x[1])); status.input.onchange = sub.input.onchange = () => redo();
+  page('filter', 'Filter', form(() => {
+    filter = cleanFilter({ types: picked(), sub: sub.value, status: status.input.value, fields: conds.map(c => [c.a.value, c.b.value]), sort: sort.input.value }); delete opened.results; go('#/results');
+  }, el('details', { open: f.types.length > 0 }, el('summary', { textContent: 'Categories' }), el('p', { textContent: 'Check the ones to look in. With none checked, it looks in all of them.' }), ul(boxes.map(x => x[2]))),
+    status.wrap, sub.wrap, rows, row(btn('Add another detail', () => addCond('', '').input.focus())), sort.wrap, row(submit('Show results'), btn('Clear', () => { filter = blank(); route(); say('Filter cleared.'); }))));
+}
+let listed = null; // the results page an item was opened from: { hash, name }
+function results(view) {
+  const f = view ? cleanFilter(view.f) : filter, found = matches(f), id = view ? 'f-' + view.id : 'results', many = f.types.length !== 1;
+  listed = { hash: view ? '#/f/' + view.id : '#/results', name: view?.name || 'results', id };
+  const sorted = i => f.sort === 'high' || f.sort === 'low' ? (/[$£€¥]?\s?\d[\d,]*(\.\d+)?/.exec(i.price || '')?.[0] || 'no price') : f.sort === 'got' ? dateText(i.extra?.['@date'] || '') : '';
+  const make = i => link([i.name, sorted(i), f.status === 'all' || f.status === 'gone' || f.status.startsWith('in:') ? status(i) : '', f.sort === 'cat' || !many ? '' : line(catOf(i.cat))[0]?.name, f.status.startsWith('in:') ? '' : extraNames(i)].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
+  const list = f.sort !== 'cat' ? [paged(found, make, el('div'), id)] : tree().map(([k, name]) => [name, found.filter(i => i.cat === k), k]).filter(g => g[1].length).flatMap(([name, g, k]) => [h2(name), paged(g, make, el('div'), id + k)]);
+  const name = field('Name for this filter');
+  page(id, view ? view.name : 'Results', el('p', { textContent: `${describe(f)}. ${plural(found.length, 'item')}.` }),
+    row(btn('Change filter', () => { filter = f; go('#/filter'); }), view ? btn('Remove this saved filter', async () => {
+      if (!confirm(`Remove the saved filter ${view.name}? Nothing in your collection changes.`)) return;
+      if (await change(s => { s.views = (s.views || []).filter(x => x.id !== view.id); s.removed[view.id] = Date.now(); })) { go('#/'); say(view.name + ' removed.'); }
+    }) : btn('Clear filter', () => { filter = blank(); go('#/'); say('Filter cleared.'); })),
+    view ? null : el('details', {}, el('summary', { textContent: 'Save this filter' }), form(async () => {
+      if (!name.value) { say('You gotta name it first!'); return name.input.focus(); }
+      const old = views().find(x => same(x.name, name.value)); if (old && !confirm(`Replace the saved filter ${old.name}?`)) return;
+      const k = old?.id || uid();
+      if (await change(s => { s.views = [...(s.views || []).filter(x => x.id !== k), touch({ id: k, name: name.value, f })]; })) { focusNext = 'l-f-' + k; go('#/'); say(name.value + ' saved.'); }
+    }, name.wrap, el('button', { type: 'submit', textContent: 'Save' }))),
+    ...(found.length ? list : [el('p', { textContent: 'Nothing matches that filter.' })]));
 }
 let checking = null;
 function category(c) {
-  const p = catOf(c.parent), below = kids(c.id), items = state.items.filter(i => placesOf(i).includes(c.id)).sort(az);
+  const p = catOf(c.parent), below = visible(kids(c.id)), items = state.items.filter(i => placesOf(i).includes(c.id) && shows(i, showing)).sort(az);
   if (c.sort === 'new') items.sort((a, b) => (b.added || 0) - (a.added || 0));
   if (checking !== c.id) checking = null;
   const word = wordFor(c), on = checking === c.id;
   const list = el('div'), many = items.length ? btn(on ? 'Done checking off' : 'Check off items', () => { checking = on ? null : c.id; focusNext = 'many'; route(); }) : null;
   if (many) many.id = 'many';
-  if (items.length) paged(items, on ? i => { const b = el('input', { type: 'checkbox', checked: !!i.owned }); b.onchange = () => setOwned(i.id, b); return el('label', { className: 'check' }, b, i.name); } : i => itemLink(i, c.id), list);
+  if (items.length) paged(items, on ? i => { const b = el('input', { type: 'checkbox', checked: !!i.owned }); b.onchange = () => setOwned(i.id, b); return el('label', { className: 'check' }, b, i.name); } : i => itemLink(i, c.id), list, c.id);
   page(c.id, c.name, backTo(p),
     p ? el('p', { className: 'path', textContent: 'In ' + path(p) }) : null,
-    row(addBtn(c), link('Search', '#/search/' + c.id), link('Manage', `#/c/${c.id}/manage`)),
+    row(addBtn(c), link('Search', '#/search/' + c.id), link('Manage', `#/c/${c.id}/manage`)), showNote(),
     below.length ? h2('Subcategories') : null, below.length ? ul(below.map(catLink)) : null,
     items.length || !below.length ? h2('Items') : null, many, on ? el('p', { textContent: same(word, 'Owned') ? 'If you\'ve checked it, you have it.' : `Checked means ${word.toLowerCase()}.` }) : null,
-    items.length ? list : below.length ? null : el('p', { textContent: 'Nothing yet. Lots of space!' }),
+    items.length ? list : below.length ? null : el('p', { textContent: showing === 'all' ? 'Nothing yet. Lots of space!' : 'Nothing to show here.' }),
     items.length ? row(addBtn(c)) : null);
 }
 let via = null; // which category an item was opened from, so Back and Remove return there
 function item(i) {
-  const places = placesOf(i); if (places.includes(came)) via = [i.id, came]; else if (came === 'home' || came === 'search') via = null;
-  const from = catOf(via?.[0] === i.id && places.includes(via[1]) ? via[1] : i.cat);
+  const places = placesOf(i); if (places.includes(came)) via = [i.id, came]; else if (listed && came === listed.id) via = [i.id, listed]; else if (came === 'home' || came === 'search') via = null;
+  const res = via?.[0] === i.id && via[1]?.hash ? via[1] : null, from = catOf(via?.[0] === i.id && places.includes(via[1]) ? via[1] : i.cat);
   const c = catOf(i.cat), w = wordFor(c), own = el('input', { type: 'checkbox', checked: !!i.owned }), d = el('dl');
   own.onchange = async () => { await setOwned(i.id, own); if (own.checked && went) went.forEach(x => x.remove()); };
   const put = (k, v) => { if (v) d.append(el('dt', { textContent: k }), el('dd', {}, v)); };
@@ -249,10 +313,10 @@ function item(i) {
   const web = webAddress(i.link); if (!web) put('Link', i.link); else put('Link', el('a', { href: web, target: '_blank', rel: 'noopener', textContent: 'Take a look at ' + i.name }));
   const files = filesOf(i), media = el('div');
   const out = places.slice(1).map(id => catOf(id)).filter(x => secondOnly(x)).map(x => btn('Take out of ' + x.name, async () => { if (await change(s => { const n = itemOf(i.id, s); if (!n) throw Error('That item was removed.'); setAlso(n, alsoIds(n).filter(id => id !== x.id)); touch(n); })) { route(); say(`${i.name} taken out of ${x.name}.`); } }));
-  page(i.id, i.name, backTo(from), el('label', { className: 'check' }, own, w), out.length ? row(...out) : null, d, files.length ? h2('Photos and sounds') : null, media,
+  page(i.id, i.name, res ? link('Back to ' + res.name, res.hash, 'btn back') : backTo(from), el('label', { className: 'check' }, own, w), out.length ? row(...out) : null, d, files.length ? h2('Photos and sounds') : null, media,
     row(link('Edit', `#/i/${i.id}/edit`), btn('Remove', async () => {
       if (!confirm(`Remove ${i.name}?`)) return;
-      if (await change(s => { s.items = s.items.filter(x => x.id !== i.id); s.removed[i.id] = Date.now(); })) { go(catHash(from.id)); say(i.name + ' removed.'); }
+      if (await change(s => { s.items = s.items.filter(x => x.id !== i.id); s.removed[i.id] = Date.now(); })) { go(res ? res.hash : catHash(from.id)); say(i.name + ' removed.'); }
     }), btn('Add item', () => go('#/add/' + from.id))));
   if (files.length) showFiles(files, media);
 }
@@ -515,6 +579,7 @@ function absorb(s, from, into) {
   for (const i of s.items) if (isIn(i, new Set([from]))) { const ids = alsoIds(i).map(id => id === from ? into : id); if (i.cat === from) i.cat = into; setAlso(i, ids); touch(i); }
   for (const k of kids(from, s)) moveCat(s, k.id, into);
   s.cats = s.cats.filter(x => x.id !== from); s.removed[from] = Date.now();
+  for (const v of s.views || []) if (v.f.types.includes(from)) { v.f.types = [...new Set(v.f.types.map(id => id === from ? into : id))]; touch(v); }
 }
 /* Moves a category. If one with the same name is already there, the two are combined. Fields and labels in use come along. */
 function moveCat(s, id, to) {
@@ -703,7 +768,7 @@ function addList(s, to, list) {
 }
 /* Same text for the same content, whatever order it was saved in. */
 const canon = x => JSON.stringify(x, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(y => [y, v[y]])) : v);
-const content = s => canon([[...s.cats].sort((a, b) => a.id < b.id ? -1 : 1), [...s.items].sort((a, b) => a.id < b.id ? -1 : 1), s.removed || {}]);
+const content = s => canon([[...(s.views || [])].sort((a, b) => a.id < b.id ? -1 : 1), [...s.cats].sort((a, b) => a.id < b.id ? -1 : 1), [...s.items].sort((a, b) => a.id < b.id ? -1 : 1), s.removed || {}]);
 /* Joins another copy into this one. The newer version of each thing wins and removals carry over.
    Every device must reach the same answer from the same two copies, so ties are settled by content, not by which side is "ours". */
 function merge(s, from) {
@@ -720,11 +785,13 @@ function merge(s, from) {
     }
   };
   const cleanCat = c => ({ id: norm(c.id), name: norm(c.name), parent: c.parent ? norm(c.parent) : null, fields: (c.fields || []).map(norm).filter(Boolean), word: norm(c.word), sort: c.sort === 'new' ? 'new' : 'az', ...(c.second === true ? { second: true } : {}), updated: +c.updated || 0 });
+  const cleanView = v => ({ id: norm(v.id), name: norm(v.name), f: cleanFilter(v.f), updated: +v.updated || 0 });
   s.cats = s.cats.map(cleanCat); s.items = s.items.map(clean);
   join(s.cats, from.cats.filter(c => c && norm(c.id) && norm(c.name)).map(cleanCat));
   join(s.items, from.items.filter(i => i && norm(i.name)).map(clean));
+  s.views = (s.views || []).map(cleanView); join(s.views, (Array.isArray(from.views) ? from.views : []).filter(v => v && norm(v.id) && norm(v.name)).map(cleanView));
   const alive = x => !(s.removed[x.id] && s.removed[x.id] >= (x.updated || 0));
-  s.cats = s.cats.filter(alive); s.items = s.items.filter(alive);
+  s.cats = s.cats.filter(alive); s.items = s.items.filter(alive); s.views = s.views.filter(alive);
   const ids = new Map(s.cats.map(c => [c.id, c]));
   for (const c of [...s.cats].sort((a, b) => a.id < b.id ? -1 : 1)) {
     if (c.parent && !ids.has(c.parent)) c.parent = null;
@@ -745,7 +812,8 @@ function merge(s, from) {
         s.cats = s.cats.filter(x => !swap[x.id]); walk(keep.id);
       }
     };
-    walk(null); for (const i of s.items) { i.cat = swap[i.cat] || i.cat; if (i.extra?.['@also']) setAlso(i, alsoIds(i).map(id => swap[id] || id)); }
+    walk(null); for (const v of s.views) v.f.types = [...new Set(v.f.types.map(id => swap[id] || id))];
+    for (const i of s.items) { i.cat = swap[i.cat] || i.cat; if (i.extra?.['@also']) setAlso(i, alsoIds(i).map(id => swap[id] || id)); }
   };
   twins();
   const have = new Set(s.cats.map(c => c.id));
@@ -915,6 +983,9 @@ function route() {
   if (a === 'i' && i) return act === 'edit' ? itemForm(i) : item(i);
   if (a === 'add') return itemForm(null, c?.id);
   if (a === 'search') return search(c);
+  if (a === 'filter') return filterPage();
+  if (a === 'results') return results();
+  if (a === 'f') { const v = (state.views || []).find(x => x.id === id); if (v) return results(v); }
   if (a === 'manage') return manageHome();
   if (a === 'bulk') return bulk(c);
   if (a === 'sync' && DROPBOX_KEY) return syncPage();
