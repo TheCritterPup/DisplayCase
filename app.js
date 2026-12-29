@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.6.2', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.6.3', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -255,20 +255,36 @@ function filePart(start) {
     working--; if (added) draw(first); say([added ? plural(added, 'file') + ' added.' : '', bad].filter(Boolean).join(' '));
   };
   if (navigator.mediaDevices?.getUserMedia && window.MediaRecorder) {
-    const b = btn('Record a sound', async () => {
-      if (rec) return rec.state === 'recording' ? rec.stop() : null;
-      let mic; const here = visit;
-      try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } }); } catch { return say('DisplayCase needs permission to use the microphone.'); }
-      const off = () => mic.getTracks().forEach(t => t.stop()); if (here !== visit) return off();
+    const b = btn('Record a sound', () => rec ? rec.stop() : record());
+    async function record() {
+      // iPhones send all sound, VoiceOver included, to the quiet earpiece while a page has the microphone with echo cancellation off.
+      const apple = navigator.audioSession, session = t => { try { if (apple) apple.type = t; } catch {} };
+      let mic = null, m = null, limit = 0, over = false, gone = false; const parts = [];
       document.dispatchEvent(new Event('hush'));
-      const type = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus'].find(t => MediaRecorder.isTypeSupported(t)), parts = []; let gone = false, limit;
-      const m = rec = new MediaRecorder(mic, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 96000 });
+      let ctx = null; try { ctx = new (window.AudioContext || window.webkitAudioContext)(); ctx.resume(); } catch {}
+      const wait = ms => new Promise(ok => setTimeout(ok, ms));
+      const beep = async pitches => { for (const p of pitches) { if (ctx) try { const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime; o.frequency.value = p; g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.3, t + 0.02); g.gain.linearRampToValueAtTime(0.0001, t + 0.16); o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.18); } catch {} await wait(200); } };
+      // Lets go of the microphone and puts the sound back to normal, so VoiceOver is heard again.
+      const release = async tones => { clearTimeout(limit); mic?.getTracks().forEach(t => t.stop()); mic = null; if (tones) await beep(tones); await ctx?.close().catch(() => {}); ctx = null; session('playback'); await wait(400); session('auto'); };
+      const reset = () => { if (rec === me) rec = null; b.textContent = 'Record a sound'; };
+      const me = rec = { stop() { if (over) return; over = true; if (m?.state === 'recording') m.stop(); else { reset(); release(); say('Recording canceled.'); } } };
+      leave.push(() => { gone = true; if (!over) { over = true; if (m?.state === 'recording') m.stop(); else release(); } if (rec === me) rec = null; });
+      b.textContent = 'Stop recording'; say('Recording after the beep. Use the same button to stop.');
+      await wait(3000); if (over) return; // spoken before the microphone opens, while VoiceOver is still loud
+      session('play-and-record');
+      try { mic = await navigator.mediaDevices.getUserMedia({ audio: apple ? { echoCancellation: true } : { echoCancellation: false, noiseSuppression: false } }); }
+      catch { if (!over) { over = true; reset(); await release(); say('DisplayCase needs permission to use the microphone.'); } return; }
+      if (over) return release();
+      await beep([880]); if (over) return release();
+      const type = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus'].find(t => MediaRecorder.isTypeSupported(t));
+      m = new MediaRecorder(mic, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 96000 });
       m.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
-      m.onstop = async () => { clearTimeout(limit); off(); rec = null; b.textContent = 'Record a sound'; if (gone) return; working++; try { const f = await keep(new Blob(parts, { type: (m.mimeType || type || 'audio/webm').split(';')[0] }), 'sound', 'Recording'); draw(f); say('Recording added.'); } catch (e) { say(e.message); } working--; };
-      leave.push(() => { gone = true; if (m.state === 'recording') m.stop(); else { off(); rec = null; } });
-      b.textContent = 'Stop recording'; say('Recording.');
-      setTimeout(() => { if (gone) return; m.start(); limit = setTimeout(() => { if (m.state === 'recording') m.stop(); }, 600000); }, 1200); // waits so a screen reader saying "Recording" isn't in it
-    });
+      m.onstop = async () => {
+        over = true; reset(); if (gone) return release(); working++; await release([880, 660]);
+        try { const f = await keep(new Blob(parts, { type: (m.mimeType || type || 'audio/webm').split(';')[0] }), 'sound', 'Recording'); if (!gone) { draw(f); say('Recording added.'); } } catch (e) { say(e.message); } working--;
+      };
+      m.start(); limit = setTimeout(() => me.stop(), 600000);
+    }
     list.before(row(b));
   }
   return { wrap: fold, draw, ready() { if (rec) { say('Stop the recording first.'); return false; } if (working) { say('Still adding your files. Try again in a moment.'); return false; } return true; }, get text() { return files.length ? JSON.stringify(files) : ''; } };
