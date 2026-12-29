@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.5.1', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.6', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -50,6 +50,16 @@ async function change(fn) {
   try { state = await step(fn); changes++; chan?.postMessage(1); soon(); return true; }
   catch (e) { say('That could not be saved. ' + (e?.message || '')); return false; }
 }
+/* Photos and sounds live in their own store on this device, one record each: { type, data }. A file never changes once it is added.
+   Each item keeps its list in extra['@files'] as text, so older copies of the app pass it along untouched. */
+let shelf;
+const openShelf = () => shelf ||= new Promise((ok, no) => { const q = indexedDB.open('displaycase-files', 1); q.onupgradeneeded = () => q.result.createObjectStore('files'); q.onsuccess = () => ok(q.result); q.onerror = () => { shelf = null; no(q.error); }; });
+const shelfDo = async (mode, fn) => { const d = await openShelf(); return new Promise((ok, no) => { const tx = d.transaction('files', mode), g = fn(tx.objectStore('files')); tx.oncomplete = () => ok(g?.result); tx.onerror = tx.onabort = () => no(tx.error); }); };
+const getFile = async id => { const f = await shelfDo('readonly', s => s.get(id)); return f ? new Blob([f.data], { type: f.type }) : null; };
+const putFile = async (id, blob) => { const data = await blob.arrayBuffer(); await shelfDo('readwrite', s => s.put({ type: blob.type, data }, id)); };
+const fileIds = () => shelfDo('readonly', s => s.getAllKeys());
+const filesOf = i => { try { const a = JSON.parse(i?.extra?.['@files'] || '[]'); return Array.isArray(a) ? a.filter(f => f && /^[\w-]+$/.test(f.id) && (f.kind === 'photo' || f.kind === 'sound')) : []; } catch { return []; } };
+const usedFiles = () => new Map(state.items.flatMap(i => filesOf(i).map(f => [f.id, f])));
 const touch = x => { x.updated = Date.now(); return x; };
 const catOf = (id, s = state) => s.cats.find(c => c.id === id);
 const itemOf = (id, s = state) => s.items.find(i => i.id === id);
@@ -94,7 +104,10 @@ const ul = a => { const u = el('ul', {}, ...a.map(x => el('li', {}, x))); u.setA
 const form = (fn, ...a) => el('form', { onsubmit: e => { e.preventDefault(); fn(e); } }, ...a);
 const h2 = t => el('h2', { textContent: t });
 let focusNext = null, came = null;
+/* Things that must stop when the page changes: sounds, recordings and picture addresses. */
+let leave = [], visit = 0;
 function page(id, title, ...a) {
+  visit++; const done = leave; leave = []; done.forEach(f => f());
   document.title = title === APP ? APP : title + ' - ' + APP;
   const h = el('h1', { textContent: title, tabIndex: -1 });
   a = a.filter(Boolean);
@@ -175,12 +188,100 @@ function item(i) {
   for (const [k, l] of GOT) put(l, k === '@date' ? dateText(i.extra?.[k]) : i.extra?.[k]);
   put('Price', i.price); put('Description', i.description); put('Notes', i.notes);
   const web = webAddress(i.link); if (!web) put('Link', i.link); else put('Link', el('a', { href: web, target: '_blank', rel: 'noopener', textContent: 'Take a look at ' + i.name }));
-  page(i.id, i.name, backTo(c), el('label', { className: 'check' }, own, w), d,
+  const files = filesOf(i), media = el('div');
+  page(i.id, i.name, backTo(c), el('label', { className: 'check' }, own, w), d, files.length ? h2('Photos and sounds') : null, media,
     row(link('Edit', `#/i/${i.id}/edit`), btn('Remove', async () => {
       if (!confirm(`Remove ${i.name}?`)) return;
       if (await change(s => { s.items = s.items.filter(x => x.id !== i.id); s.removed[i.id] = Date.now(); })) { go(catHash(i.cat)); say(i.name + ' removed.'); }
     })));
+  if (files.length) showFiles(files, media);
 }
+/* ---------- photos and sounds ---------- */
+const addressFor = blob => { const u = URL.createObjectURL(blob); leave.push(() => URL.revokeObjectURL(u)); return u; };
+function player(name, blob) {
+  const a = new Audio(addressFor(blob)), b = btn('Play ' + name, () => { if (!a.paused) return stop(); document.dispatchEvent(new Event('hush')); a.currentTime = 0; a.play().then(() => { b.textContent = 'Stop ' + name; }, () => say('This device can\'t play that sound.')); });
+  const stop = () => { a.pause(); b.textContent = 'Play ' + name; };
+  a.onended = stop; document.addEventListener('hush', stop); leave.push(() => { a.pause(); document.removeEventListener('hush', stop); }); return b;
+}
+async function showFiles(files, out) {
+  const here = visit; let p = 0, n = 0;
+  for (const f of files) {
+    const name = f.text || (f.kind === 'photo' ? `Photo ${++p}, no description` : 'Sound ' + ++n), slot = el('div', { className: 'media' }, el('p', { textContent: `Loading ${name}.` })); out.append(slot);
+    (async () => {
+      let blob = null, why = '';
+      try { blob = await getFile(f.id) || await pullFile(f); if (!blob) why = box?.refresh ? 'It hasn\'t reached Dropbox yet.' : 'It is on another device. Sync with Dropbox to see it here.'; } catch (e) { why = 'It could not be loaded right now.'; }
+      if (here !== visit) return;
+      if (!blob) return slot.replaceChildren(el('p', { textContent: `${name}. ${why}` }));
+      slot.replaceChildren(...(f.kind === 'sound' ? [player(name, blob)] : [el('img', { src: addressFor(blob), alt: name }), f.text ? el('p', { textContent: f.text, 'aria-hidden': 'true' }) : null].filter(Boolean)));
+    })();
+  }
+}
+/* Makes a photo at most 1600 pixels on its longest side. This also drops hidden details such as where it was taken. */
+async function shrink(file) {
+  let pic; const u = URL.createObjectURL(file);
+  try { pic = new Image(); pic.src = u; await pic.decode(); } catch { throw Error('That photo can\'t be read. Try saving it as a JPEG first.'); } finally { setTimeout(() => URL.revokeObjectURL(u), 10000); }
+  const k = Math.min(1, 1600 / Math.max(pic.naturalWidth, pic.naturalHeight)), c = el('canvas', { width: Math.max(1, Math.round(pic.naturalWidth * k)), height: Math.max(1, Math.round(pic.naturalHeight * k)) }), g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(pic, 0, 0, c.width, c.height);
+  const b = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.82)); if (!b) throw Error('That photo can\'t be read. Try saving it as a JPEG first.'); return b;
+}
+const EXT = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', webm: 'audio/webm' }, MOST = 10 * 1024 * 1024;
+/* The "Photos and sounds" part of the form. Files are kept as soon as they are added; the item gets them when it is saved. */
+function filePart(start) {
+  const files = start.map(f => ({ ...f })), list = el('div'); let working = 0, rec = null;
+  const pick = el('input', { type: 'file', id: 'add-files', multiple: true, accept: 'image/*,audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac' });
+  const fold = el('details', { open: files.length > 0 }, el('summary', { textContent: 'Photos and sounds' }), el('div', { className: 'f' }, el('label', { htmlFor: 'add-files', textContent: 'Add photos or sounds' }), pick), list);
+  const nameOf = f => (f.kind === 'photo' ? 'photo ' : 'sound ') + (files.filter(x => x.kind === f.kind).indexOf(f) + 1);
+  function draw(focus) {
+    list.replaceChildren(ul(files.map(f => {
+      const n = nameOf(f), t = field(f.kind === 'photo' ? `Description of ${n}` : `Title of ${n}`, f.text, { long: f.kind === 'photo' }), spot = el('div', { className: 'media' });
+      t.input.oninput = () => { f.text = t.value; }; if (focus === f) setTimeout(() => t.input.focus());
+      const here = visit; getFile(f.id).then(b => b || pullFile(f)).then(b => { if (b && here === visit) spot.replaceChildren(f.kind === 'photo' ? el('img', { src: addressFor(b), alt: '', className: 'small' }) : player(n, b)); }).catch(() => {});
+      return el('div', {}, t.wrap, spot, row(btn('Remove ' + n, () => { files.splice(files.indexOf(f), 1); document.dispatchEvent(new Event('hush')); draw(); pick.focus(); say(n + ' removed.'); })));
+    })));
+    if (!files.length) list.replaceChildren();
+  }
+  const keep = async (blob, kind, text) => { const f = { id: uid(), kind, text, type: blob.type }; try { await putFile(f.id, blob); } catch { throw Error('There is no room left on this device for that.'); } files.push(f); return f; };
+  pick.onchange = async () => {
+    const chosen = [...pick.files]; pick.value = ''; if (!chosen.length) return; working++; say('Adding.'); let first = null, added = 0, bad = '';
+    for (const x of chosen) try {
+      const type = EXT[x.name.split('.').pop().toLowerCase()] || '';
+      let f; if (x.type.startsWith('image/')) f = await keep(await shrink(x), 'photo', '');
+      else if (x.type.startsWith('audio/') || type) { if (x.size > MOST) throw Error(`${x.name} is too big. Sounds can be up to 10 megabytes.`); f = await keep(new Blob([x], { type: x.type.startsWith('audio/') ? x.type : type }), 'sound', x.name.replace(/\.\w+$/, '')); }
+      else throw Error(`${x.name} isn't a photo or a sound.`);
+      first ||= f; added++;
+    } catch (e) { bad = e.message; }
+    working--; if (added) draw(first); say([added ? plural(added, 'file') + ' added.' : '', bad].filter(Boolean).join(' '));
+  };
+  if (navigator.mediaDevices?.getUserMedia && window.MediaRecorder) {
+    const b = btn('Record a sound', async () => {
+      if (rec) return rec.state === 'recording' ? rec.stop() : null;
+      let mic; const here = visit;
+      try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } }); } catch { return say('DisplayCase needs permission to use the microphone.'); }
+      const off = () => mic.getTracks().forEach(t => t.stop()); if (here !== visit) return off();
+      document.dispatchEvent(new Event('hush'));
+      const type = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus'].find(t => MediaRecorder.isTypeSupported(t)), parts = []; let gone = false, limit;
+      const m = rec = new MediaRecorder(mic, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 96000 });
+      m.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+      m.onstop = async () => { clearTimeout(limit); off(); rec = null; b.textContent = 'Record a sound'; if (gone) return; working++; try { const f = await keep(new Blob(parts, { type: (m.mimeType || type || 'audio/webm').split(';')[0] }), 'sound', 'Recording'); draw(f); say('Recording added.'); } catch (e) { say(e.message); } working--; };
+      leave.push(() => { gone = true; if (m.state === 'recording') m.stop(); else { off(); rec = null; } });
+      b.textContent = 'Stop recording'; say('Recording.');
+      setTimeout(() => { if (gone) return; m.start(); limit = setTimeout(() => { if (m.state === 'recording') m.stop(); }, 600000); }, 1200); // waits so a screen reader saying "Recording" isn't in it
+    });
+    list.before(row(b));
+  }
+  return { wrap: fold, draw, ready() { if (rec) { say('Stop the recording first.'); return false; } if (working) { say('Still adding your files. Try again in a moment.'); return false; } return true; }, get text() { return files.length ? JSON.stringify(files) : ''; } };
+}
+/* Files nothing uses any more are cleared after 30 days, which leaves time for Undo and for other devices to catch up. */
+async function tidyFiles() {
+  const used = usedFiles(), old = await kv('orphans') || {}, cloud = await kv('cloud') || {}, now = {};
+  for (const id of new Set([...await fileIds(), ...Object.keys(cloud)])) {
+    if (used.has(id)) continue; now[id] = old[id] || Date.now(); if (Date.now() - now[id] < 30 * 864e5) continue;
+    if (cloud[id]) { if (!box?.refresh) continue; const q = await call('https://api.dropboxapi.com/2/files/delete_v2', null, JSON.stringify({ path: cloud[id] })); if (!q.ok && !/not_found/.test(await q.text())) continue; delete cloud[id]; await kv('cloud', cloud); }
+    await shelfDo('readwrite', s => s.delete(id)); delete now[id];
+  }
+  await kv('orphans', now);
+}
+
 const tree = (skip = new Set()) => { const out = [], walk = p => { for (const c of kids(p)) if (!skip.has(c.id)) { out.push([c.id, path(c)]); walk(c.id); } }; walk(null); return out; };
 let lastCat = null;
 /* The "How you got it" part of the form. It stays folded up until someone opens it or it has something in it. */
@@ -211,14 +312,15 @@ function itemForm(i, start) {
     extra = mine.map(f => [f, field(f, typed[Object.keys(typed).find(k => same(k, f))])]); box.replaceChildren(...extra.map(x => x[1].wrap));
   };
   cat.input.onchange = draw; draw();
-  const got = gotPart(i?.extra || {});
+  const got = gotPart(i?.extra || {}), files = filePart(filesOf(i));
   const price = field('Price', i?.price), desc = field('Description', i?.description, { long: true }), notes = field('Notes', i?.notes, { long: true }), url = field('Link', i?.link);
   const more = i ? null : el('button', { type: 'submit', value: 'more', textContent: 'Add and start another' });
   page(i ? i.id + '-edit' : 'add', i ? 'Edit ' + i.name : 'Add item', form(async e => {
     if (!name.value) { say('You gotta name it first!'); return name.input.focus(); }
+    if (!files.ready()) return;
     const when = got.date(); if (when === null) return;
     for (const [f, x] of extra) typed[f] = x.value;
-    typed['@date'] = when; typed['@how'] = got.how.value; typed['@from'] = got.from.value;
+    typed['@date'] = when; typed['@how'] = got.how.value; typed['@from'] = got.from.value; typed['@files'] = files.text;
     const id = i?.id || uid(), k = cat.input.value, keep = Object.fromEntries(Object.entries(typed).filter(([, v]) => v));
     if (!await change(s => {
       if (!catOf(k, s)) throw Error('That category was removed.');
@@ -229,8 +331,9 @@ function itemForm(i, start) {
     if (i) { go('#/i/' + id); say('Saved.'); }
     else if (e.submitter?.value === 'more') { itemForm(null, k); view.querySelector('input').focus(); say(name.value + ' added. Ready for the next one.'); }
     else { focusNext = 'l-' + id; go(catHash(k)); say(name.value + ' added.'); }
-  }, name.wrap, cat.wrap, el('label', { className: 'check' }, own, label), box, got.wrap, price.wrap, desc.wrap, notes.wrap, url.wrap,
+  }, name.wrap, cat.wrap, el('label', { className: 'check' }, own, label), box, got.wrap, files.wrap, price.wrap, desc.wrap, notes.wrap, url.wrap,
     row(sub(i ? 'Save' : 'Add item'), more, link('Cancel', i ? '#/i/' + i.id : catHash(start)))));
+  files.draw();
 }
 const last = {};
 function search(c) {
@@ -239,7 +342,7 @@ function search(c) {
   const draw = tell => {
     const words = F.q.toLowerCase().split(/\s+/).filter(Boolean);
     const hits = state.items.filter(i => (!scope || scope.has(i.cat)) && (F.show === 'all' || (F.show === 'yes') === !!i.owned)
-      && (!words.length || (t => words.every(x => t.includes(x)))([i.name, path(catOf(i.cat)), i.description, i.notes, ...Object.values(i.extra || {})].join(' ').toLowerCase())));
+      && (!words.length || (t => words.every(x => t.includes(x)))([i.name, path(catOf(i.cat)), i.description, i.notes, ...Object.entries(i.extra || {}).filter(x => x[0] !== '@files').map(x => x[1]), ...filesOf(i).map(f => f.text)].join(' ').toLowerCase())));
     const parts = []; let left = PAGE * 2;
     for (const [id, p] of tree()) {
       const g = hits.filter(i => i.cat === id).sort(az); if (!g.length || left <= 0) continue;
@@ -423,7 +526,23 @@ async function takeBack() {
 function download(name, text, type) {
   const a = el('a', { href: URL.createObjectURL(new Blob([text], { type })) }); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
-function backup() { download(`DisplayCase backup ${new Date().toLocaleDateString('en-CA')}.json`, JSON.stringify(state, null, 1), 'application/json'); say('Backup file saved.'); }
+async function backup() {
+  say('Getting your backup ready.'); const parts = [JSON.stringify(state).slice(0, -1), ',"files":{']; let n = 0, lost = 0;
+  for (const [id, f] of usedFiles()) {
+    const blob = await getFile(id).catch(() => null) || await pullFile(f).catch(() => null); if (!blob) { lost++; continue; }
+    const url = await new Promise((ok, no) => { const q = new FileReader(); q.onload = () => ok(q.result); q.onerror = no; q.readAsDataURL(blob); });
+    parts.push(`${n++ ? ',' : ''}${JSON.stringify(id)}:${JSON.stringify({ type: blob.type, data: url.slice(url.indexOf(',') + 1) })}`);
+  }
+  parts.push('}}'); download(`DisplayCase backup ${new Date().toLocaleDateString('en-CA')}.json`, new Blob(parts), 'application/json');
+  say('Backup file saved.' + (lost ? ` ${plural(lost, 'photo or sound').replace('photo or sounds', 'photos or sounds')} couldn't be included.` : ''));
+}
+async function restoreFiles(files) {
+  const have = new Set(await fileIds());
+  for (const [id, f] of Object.entries(files || {})) {
+    if (have.has(id) || !/^[\w-]+$/.test(id) || !/^(image\/jpeg|audio\/[\w.+-]+)$/.test(f?.type) || typeof f.data !== 'string') continue;
+    await putFile(id, new Blob([Uint8Array.from(atob(f.data), c => c.charCodeAt(0))], { type: f.type }));
+  }
+}
 function exportCsv(c) {
   const all = c ? inside(c.id) : null, items = state.items.filter(i => !all || all.has(i.cat)), f = [];
   for (const i of items) for (const k of [...fieldsFor(catOf(i.cat)), ...Object.keys(i.extra || {})]) if (!hidden(k) && !f.some(y => same(y, k))) f.push(k);
@@ -530,7 +649,7 @@ function importPage(c) {
       if (/\.csv$/i.test(x.name)) list = fromCsv(t, own.checked);
       else {
         const j = JSON.parse(t);
-        if (j?.app === 'displaycase' && Array.isArray(j.cats) && Array.isArray(j.items)) whole = j;
+        if (j?.app === 'displaycase' && Array.isArray(j.cats) && Array.isArray(j.items)) { await restoreFiles(j.files); whole = j; }
         else if (j?.app === 'my-collections' && Array.isArray(j.collections) && j.collections.every(k => Array.isArray(k?.items))) whole = upgrade(j);
         else if (Array.isArray(j?.items)) list = { items: j.items.filter(i => i && norm(i.name)) };
         else throw Error('It\'s not a DisplayCase backup.');
@@ -564,19 +683,36 @@ async function token(args) {
 async function finishLogin(code, back) {
   const { verifier } = await kv('login') || {}; if (!verifier) throw Error('You\'ll have to start over. Please start connecting again.');
   const j = await token({ grant_type: 'authorization_code', code, code_verifier: verifier, ...(back ? { redirect_uri: SITE } : {}) });
-  await kv('login', null); await saveBox({ refresh: j.refresh_token, access: j.access_token, until: Date.now() + (j.expires_in - 120) * 1000 });
+  await kv('login', null); await kv('cloud', {}); await saveBox({ refresh: j.refresh_token, access: j.access_token, until: Date.now() + (j.expires_in - 120) * 1000 });
 }
 async function call(url, arg, body) {
   for (let n = 0; ; n++) {
     if (!box?.refresh) throw new Gone('Dropbox still isn\'t connected.');
     if (n || !(box.until > Date.now())) { const j = await token({ grant_type: 'refresh_token', refresh_token: box.refresh }); await saveBox({ ...box, access: j.access_token, until: Date.now() + (j.expires_in - 120) * 1000 }); }
-    const h = { Authorization: 'Bearer ' + box.access, 'Dropbox-API-Arg': JSON.stringify(arg) }; if (body !== undefined) h['Content-Type'] = 'application/octet-stream';
+    const h = { Authorization: 'Bearer ' + box.access }; if (arg) h['Dropbox-API-Arg'] = JSON.stringify(arg); if (body !== undefined) h['Content-Type'] = arg ? 'application/octet-stream' : 'application/json';
     const r = await fetch(url, { method: 'POST', headers: h, body, cache: 'no-store' });
     if (r.status === 401 && !n) continue;
     if (r.ok || r.status === 409) return r;
     if (r.status === 429) throw Error('Dropbox will try again shortly.');
     throw Error(r.status === 401 || r.status === 400 ? 'Dropbox said no. There may be a missing permission.' : 'Dropbox\'s lines are busy.');
   }
+}
+const cloudPath = f => `/files/${f.id}.${Object.keys(EXT).find(k => EXT[k] === f.type) || (f.kind === 'photo' ? 'jpg' : 'audio')}`;
+/* Sends photos and sounds that Dropbox doesn't have yet. */
+async function pushFiles() {
+  const cloud = await kv('cloud') || {}, here = new Set(await fileIds());
+  for (const [id, f] of usedFiles()) {
+    if (cloud[id] || !here.has(id)) continue; const blob = await getFile(id), path = cloudPath(f);
+    const u = await call('https://content.dropboxapi.com/2/files/upload', { path, mode: 'overwrite', mute: true }, new Blob([blob])); if (!u.ok) throw Error('There was a problem saving a photo or sound. Is your Dropbox too full?');
+    cloud[id] = path; await kv('cloud', cloud);
+  }
+}
+/* Gets one photo or sound from Dropbox the first time this device needs it. */
+async function pullFile(f) {
+  if (!box?.refresh) return null;
+  const path = cloudPath(f), q = await call('https://content.dropboxapi.com/2/files/download', { path }); if (!q.ok) return null;
+  const blob = new Blob([await q.arrayBuffer()], { type: f.kind === 'photo' ? 'image/jpeg' : /^audio\//.test(f.type) ? f.type : 'audio/mpeg' });
+  await putFile(f.id, blob).catch(() => {}); const cloud = await kv('cloud') || {}; cloud[f.id] = path; await kv('cloud', cloud); return blob;
 }
 async function syncOnce() {
   for (let n = 0; n < 5; n++) {
@@ -601,7 +737,8 @@ function sync() {
   if (syncing) { again = true; return syncing; }
   clearTimeout(timer);
   const job = async () => {
-    try { do { again = false; await syncOnce(); } while (again); await saveBox({ ...box, last: Date.now(), problem: '' }); return true; }
+    let late = null;
+    try { do { again = false; late = null; await pushFiles().catch(e => { if (e instanceof Gone || e instanceof TypeError) throw e; late = e; }); await syncOnce(); } while (again); if (late) throw late; tidyFiles().catch(() => {}); await saveBox({ ...box, last: Date.now(), problem: '' }); return true; }
     catch (e) {
       if (e instanceof Gone && box) { await saveBox({ problem: 'You\'ll have to reconnect.' }); say('You\'ll have to reconnect. Your list is still safe here.'); }
       else if (box) await saveBox({ ...box, problem: e instanceof TypeError ? 'There was an issue reaching Dropbox. Your list is still safe here and will sync once Dropbox picks up.' : e.message });
@@ -672,6 +809,7 @@ function route() {
       await finishLogin(back.get('code'), true); say('Dropbox connected. Syncing.'); route(); const ok = await sync(); route(); say(ok ? 'Dropbox connected and synced.' : box?.problem);
     } catch (e) { route(); say(e.message === NOT_IN ? NOT_IN : 'Dropbox couldn\'t connect. ' + e.message); }
   } else { route(); sync(); }
+  if (!box?.refresh) tidyFiles().catch(() => {});
   addEventListener('online', () => sync());
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' || box?.refresh && timer) sync(); });
   setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 300000);

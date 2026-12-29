@@ -26,3 +26,4 @@ summary{min-height:44px;display:list-item;padding:8px 0;cursor:pointer;color:var
 #msg:not(:empty){position:fixed;left:0;right:0;bottom:0;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:#3b1f4a;color:#fff;font-weight:600}
 .path{margin:0}nav .row{margin:0}
 dl{margin:18px 0}dt{font-weight:700}dd{margin:0 0 14px;white-space:pre-line;overflow-wrap:anywhere}
+.media{margin:10px 0}.media img{display:block;max-width:100%;height:auto;border-radius:8px}.media img.small{max-height:160px}
