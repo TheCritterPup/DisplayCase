@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.2.2', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.3', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -37,8 +37,9 @@ function step(fn) {
   });
 }
 const chan = 'BroadcastChannel' in window ? new BroadcastChannel('displaycase') : null;
+let changes = 0;
 async function change(fn) {
-  try { state = await step(fn); chan?.postMessage(1); soon(); return true; }
+  try { state = await step(fn); changes++; chan?.postMessage(1); soon(); return true; }
   catch (e) { say('That could not be saved. ' + (e?.message || '')); return false; }
 }
 const touch = x => { x.updated = Date.now(); return x; };
@@ -183,7 +184,8 @@ function itemForm(i, start) {
   const draw = () => {
     for (const [f, x] of extra) typed[f] = x.value;
     const c = catOf(cat.input.value); label.textContent = wordFor(c);
-    extra = fieldsFor(c).map(f => [f, field(f, typed[Object.keys(typed).find(k => same(k, f))])]); box.replaceChildren(...extra.map(x => x[1].wrap));
+    const mine = fieldsFor(c); for (const k of Object.keys(i?.extra || {})) if (!mine.some(f => same(f, k))) mine.push(k);
+    extra = mine.map(f => [f, field(f, typed[Object.keys(typed).find(k => same(k, f))])]); box.replaceChildren(...extra.map(x => x[1].wrap));
   };
   cat.input.onchange = draw; draw();
   const price = field('Price', i?.price), desc = field('Description', i?.description, { long: true }), notes = field('Notes', i?.notes, { long: true }), url = field('Link', i?.link);
@@ -241,7 +243,7 @@ const addCatForm = (parent, word) => {
 function manageHome() {
   const left = Object.keys(READY).filter(n => !kids(null).some(c => same(c.name, n)));
   const pick = field('Ready-made category', left[0], { options: left });
-  page('manage', 'Manage DisplayCase', backTo(null),
+  page('manage', 'Manage DisplayCase', backTo(null), state.cats.length ? row(link('Bulk edit', '#/bulk')) : null,
     h2('Add a category'), addCatForm(null, 'category'), el('p', { textContent: 'To make several levels at once, put a backslash between them, like Statues\\Marvel\\Gallery.' }),
     left.length ? form(async () => { const n = pick.input.value; if (await change(s => { s.started = true; ensure(s, null, [n]); })) { focusNext = 'new-cat'; route(); say(n + ' added.'); } }, pick.wrap, el('button', { type: 'submit', textContent: 'Add ready-made category' })) : null,
     h2('Your data'), el('p', { textContent: box?.refresh ? 'Everything is saved on this device and in your Dropbox.' : 'Everything is saved on this device only. To move it to another device, or keep it safe, ' + (DROPBOX_KEY ? 'sync with Dropbox, or ' : '') + 'save a backup file and import it there.' }),
@@ -254,13 +256,13 @@ function manage(c) {
   const where = field('Keep inside', c.parent || '', { options: [['', 'Nothing, make it a main category'], ...tree(within)] }), sort = field('Order of items', c.sort || 'az', { options: [['az', 'A to Z'], ['new', 'Newest first']] });
   const own = c.fields || [], got = fieldsFor(catOf(c.parent)), nf = field('New field name'); nf.input.id = 'new-field'; nf.wrap.firstChild.htmlFor = 'new-field';
   const each = (s, f) => s.items.forEach(i => { if (within.has(i.cat) && i.extra) f(i); });
-  page(c.id + '-manage', 'Manage ' + c.name, backTo(c),
+  page(c.id + '-manage', 'Manage ' + c.name, backTo(c), within.size > 1 || state.items.some(i => i.cat === c.id) ? row(link('Bulk edit', '#/bulk/' + c.id)) : null,
     h2('Add a subcategory'), addCatForm(c.id, 'subcategory'),
     h2('Settings'), form(() => {
       if (!name.value || !word.value) return say('The name and checkbox label can\'t be blank.');
       const to = where.input.value || null;
-      if (state.cats.some(x => x.id !== c.id && (x.parent || null) === to && same(x.name, name.value))) return say('There is already a category called ' + name.value + ' there.');
-      edit((x, s) => { if (to && inside(c.id, s).has(to)) throw Error('A category can\'t go inside itself.'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; x.parent = to; x.sort = sort.input.value; }, 'Saved.', 'save-set');
+      if (twinAt(state, to, name.value, c.id)) { focusNext = null; return say('There is already a category called ' + name.value + ' there. To combine them, use Bulk edit.'); }
+      edit((x, s) => { if (to && inside(c.id, s).has(to)) throw Error('A category can\'t go inside itself.'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; if (to !== (x.parent || null)) moveCat(s, x.id, to); x.sort = sort.input.value; }, 'Saved.', 'save-set');
     }, name.wrap, where.wrap, word.wrap, sort.wrap, el('button', { type: 'submit', id: 'save-set', textContent: 'Save settings' })),
     h2('Extra fields'), el('p', { textContent: (got.length ? `Already included from the category above: ${got.join(', ')}. ` : '') + 'Every item also has price, description, notes and link.' }),
     own.length ? ul(own.map(f => el('div', {}, el('strong', { textContent: f }), row(
@@ -272,6 +274,122 @@ function manage(c) {
       if (!confirm(`Delete ${c.name}${k || n ? `, with ${k ? (k === 1 ? '1 subcategory' : k + ' subcategories') + ' and ' : ''}${plural(n, 'item')}` : ''}? This can't be undone.`)) return;
       if (await change(s => { const all = inside(c.id, s), t = Date.now(); for (const i of s.items) if (all.has(i.cat)) s.removed[i.id] = t; for (const id of all) s.removed[id] = t; s.items = s.items.filter(i => !all.has(i.cat)); s.cats = s.cats.filter(x => !all.has(x.id)); })) { go(catHash(c.parent)); say(c.name + ' deleted.'); }
     })));
+}
+
+/* ---------- bulk edit ---------- */
+const twinAt = (s, to, name, not) => s.cats.find(x => x.id !== not && (x.parent || null) === (to || null) && same(x.name, name));
+const addFields = (c, list) => { let grew = false; for (const f of list || []) if (!(c.fields ||= []).some(y => same(y, f))) { c.fields.push(f); grew = true; } return grew; };
+const under = (s, id, top) => { for (let c = catOf(id, s), n = 0; c && n < 50; c = catOf(c.parent, s), n++) if (c.id === top) return true; return false; };
+const fieldsIn = (c, s) => { const a = []; for (const x of line(c, s)) for (const f of x.fields || []) if (!a.some(y => same(y, f))) a.push(f); return a; };
+/* Puts everything from one category into another, then removes the empty one. */
+function absorb(s, from, into) {
+  const a = catOf(from, s), b = catOf(into, s); if (!a || !b || from === into) return;
+  const had = fieldsIn(a, s).filter(f => s.items.some(i => i.cat === from && Object.keys(i.extra || {}).some(k => same(k, f)))), has = fieldsIn(b, s);
+  addFields(b, had.filter(f => !has.some(y => same(y, f)))); addFields(b, (a.fields || []).filter(f => !fieldsIn(b, s).some(y => same(y, f)))); touch(b);
+  for (const i of s.items) if (i.cat === from) { i.cat = into; touch(i); }
+  for (const k of kids(from, s)) moveCat(s, k.id, into);
+  s.cats = s.cats.filter(x => x.id !== from); s.removed[from] = Date.now();
+}
+/* Moves a category. If one with the same name is already there, the two are combined. Fields and labels in use come along. */
+function moveCat(s, id, to) {
+  const c = catOf(id, s); if (!c || (c.parent || null) === (to || null)) return;
+  const twin = twinAt(s, to, c.name, id); if (twin) return absorb(s, id, twin.id);
+  const all = inside(id, s), before = fieldsIn(c, s), word = [...line(c, s)].reverse().find(x => x.word)?.word || 'Owned';
+  c.parent = to || null;
+  const now = fieldsIn(c, s), used = new Set(s.items.filter(i => all.has(i.cat)).flatMap(i => Object.keys(i.extra || {}).map(k => k.toLowerCase())));
+  addFields(c, before.filter(f => used.has(f.toLowerCase()) && !now.some(y => same(y, f))));
+  if (([...line(c, s)].reverse().find(x => x.word)?.word || 'Owned') !== word) c.word = word;
+  touch(c);
+}
+function copyCats(s, ids, to) {
+  const src = ids.map(id => { const all = inside(id, s); return { id, cats: s.cats.filter(c => all.has(c.id)).map(c => ({ ...c, fields: [...(c.fields || [])] })), items: s.items.filter(i => all.has(i.cat)).map(i => ({ ...i, extra: { ...i.extra } })), fields: fieldsIn(catOf(id, s), s), word: [...line(catOf(id, s), s)].reverse().find(x => x.word)?.word }; });
+  for (const g of src) {
+    const map = new Map(g.cats.map(c => [c.id, uid()])), here = to ? fieldsIn(catOf(to, s), s) : [];
+    for (const c of g.cats) {
+      const n = { ...c, id: map.get(c.id), parent: c.id === g.id ? to || null : map.get(c.parent) };
+      if (c.id === g.id) { n.fields = g.fields.filter(f => !here.some(y => same(y, f))); if (g.word) n.word = g.word; const base = c.name; for (let k = 1; twinAt(s, to, n.name); k++) n.name = base + ' copy' + (k > 1 ? ' ' + k : ''); }
+      s.cats.push(touch(n));
+    }
+    g.items.forEach((i, k) => s.items.push(touch({ ...i, id: uid(), cat: map.get(i.cat), added: Date.now() + k })));
+  }
+}
+function mergeCats(s, ids, root) {
+  // If the one being kept sits inside another being merged, bring it out first.
+  for (const id of ids) if (id !== root && catOf(id, s) && under(s, root, id)) { const c = catOf(root, s); c.parent = catOf(id, s).parent || null; touch(c); }
+  for (const id of ids) if (id !== root) absorb(s, id, root);
+  const c = catOf(root, s), base = c.name; for (let n = 2; twinAt(s, c.parent, c.name, c.id); n++) c.name = base + ' ' + n;
+}
+/* Drops anything already covered by a chosen category above it. */
+const tops = (s, ids) => ids.filter(id => !ids.some(o => o !== id && under(s, id, o)));
+let undo = null; // { text, before, at }
+const countOf = (cats, items) => [cats ? (cats === 1 ? '1 category' : cats + ' categories') : '', items ? plural(items, 'item') : ''].filter(Boolean).join(' and ');
+function bulk(c) {
+  const all = c ? inside(c.id) : null, cats = tree().filter(([id]) => !c || all.has(id) && id !== c.id).map(([id, p]) => [id, c ? line(catOf(id)).slice(line(c).length).map(x => x.name).join(', ') : p]);
+  const items = c ? state.items.filter(i => i.cat === c.id).sort(az) : [], pickC = new Set(), pickI = new Set();
+  const count = el('p', { textContent: 'Nothing selected.' });
+  const act = field('Action', 'move', { options: [['move', 'Move'], ['copy', 'Copy'], ['merge', 'Merge categories'], ['delete', 'Delete'], ['own', 'Mark as owned'], ['not', 'Mark as not owned']] });
+  const to = field('Move or copy to', '', { options: [['', 'Main categories'], ...tree()] }), root = field('Category to keep', '', { options: [] });
+  const shape = () => {
+    const a = act.input.value; to.wrap.hidden = a !== 'move' && a !== 'copy'; root.wrap.hidden = a !== 'merge';
+    const n = countOf(pickC.size, pickI.size); count.textContent = n ? n + ' selected.' : 'Nothing selected.';
+    const was = root.input.value; root.input.replaceChildren(...cats.filter(([id]) => pickC.has(id)).map(([id, p]) => el('option', { value: id, textContent: p }))); if (pickC.has(was)) root.input.value = was;
+  };
+  act.input.onchange = shape; shape();
+  function part(title, rows, set) {
+    const box = el('div'), draw = () => paged(rows, ([id, p]) => { const b = el('input', { type: 'checkbox', checked: set.has(id) }); b.onchange = () => { b.checked ? set.add(id) : set.delete(id); toggle.textContent = label(); shape(); }; return el('label', { className: 'check' }, b, p); }, box);
+    const label = () => (set.size === rows.length ? 'Unselect all ' : 'Select all ') + title.toLowerCase();
+    const toggle = btn(label(), () => { const on = set.size !== rows.length; set.clear(); if (on) rows.forEach(x => set.add(x[0])); box.querySelectorAll('input').forEach(b => { b.checked = on; }); toggle.textContent = label(); shape(); say(on ? `${rows.length} selected.` : 'Nothing selected.'); });
+    draw(); return [h2(title), row(toggle), box];
+  }
+  async function apply() {
+    const a = act.input.value, C = [...pickC], I = [...pickI], dest = to.input.value || null, keep = root.input.value, n = countOf(C.length, I.length), where = dest ? path(catOf(dest)) : 'the main categories';
+    if (!n) return say('Select something first.');
+    const T = tops(state, C); let ask = '', done = '', job;
+    if (a === 'move' || a === 'copy') {
+      if (I.length && !dest) { say('Items need to go in a category. Choose one under Move or copy to.'); return to.input.focus(); }
+      if (a === 'move' && T.some(id => under(state, dest, id))) { say("A category can't go inside itself."); return to.input.focus(); }
+    }
+    if (a === 'move') {
+      const clash = T.filter(id => (catOf(id).parent || null) !== dest && (twinAt(state, dest, catOf(id).name, id) || T.some(o => o < id && same(catOf(o).name, catOf(id).name)))).map(id => catOf(id).name);
+      ask = `Move ${n} to ${where}?` + (clash.length ? ` Categories with the same name will be combined: ${[...new Set(clash)].join(', ')}.` : ''); done = `Moved ${n} to ${where}.`;
+      job = s => { for (const id of tops(s, C)) moveCat(s, id, dest); for (const i of s.items) if (pickI.has(i.id)) { i.cat = dest; touch(i); } };
+    } else if (a === 'copy') {
+      ask = `Copy ${n} to ${where}?`; done = `Copied ${n} to ${where}.`;
+      job = s => { const list = s.items.filter(i => pickI.has(i.id)); copyCats(s, tops(s, C), dest); list.forEach((i, k) => s.items.push(touch({ ...i, extra: { ...i.extra }, id: uid(), cat: dest, added: Date.now() + k }))); };
+    } else if (a === 'merge') {
+      if (I.length) return say('Only categories can be merged. Unselect the items first.');
+      if (C.length < 2) return say('Select at least two categories to merge.');
+      ask = `Merge ${n} into ${path(catOf(keep))}? The others will be removed, and everything in them will move into it.`; done = `Merged ${n} into ${path(catOf(keep))}.`;
+      job = s => mergeCats(s, C.filter(id => catOf(id, s)), keep);
+    } else if (a === 'delete') {
+      const gone = new Set(T.flatMap(id => [...inside(id)])), k = state.items.filter(i => gone.has(i.cat) || pickI.has(i.id)).length;
+      ask = `Delete ${countOf(gone.size, k)}? This includes everything inside the categories you selected.`; done = `Deleted ${countOf(gone.size, k)}.`;
+      job = s => { const g = new Set(C.flatMap(id => catOf(id, s) ? [...inside(id, s)] : [])), t = Date.now(), dead = i => g.has(i.cat) || pickI.has(i.id); for (const id of g) s.removed[id] = t; for (const i of s.items) if (dead(i)) s.removed[i.id] = t; s.items = s.items.filter(i => !dead(i)); s.cats = s.cats.filter(x => !g.has(x.id)); };
+    } else {
+      const g = new Set(C.flatMap(id => [...inside(id)])), v = a === 'own', hit = i => g.has(i.cat) || pickI.has(i.id), k = plural(state.items.filter(hit).length, 'item'), w = v ? 'owned' : 'not owned';
+      ask = `Mark ${k} as ${w}?` + (C.length ? ' This includes everything inside the categories you selected.' : ''); done = `Marked ${k} as ${w}.`;
+      job = s => { for (const i of s.items) if (hit(i) && !!i.owned !== v) { i.owned = v; touch(i); } };
+    }
+    if (!confirm(ask)) return;
+    const before = JSON.parse(JSON.stringify(state));
+    if (await change(job)) { undo = { text: done, before, at: changes }; route(); say(done); }
+  }
+  const back = c ? link('Back to ' + c.name, '#/c/' + c.id, 'btn back') : link('Back to Manage', '#/manage', 'btn back');
+  page('bulk', c ? 'Bulk edit ' + c.name : 'Bulk edit categories', back,
+    undo && undo.at === changes ? el('div', {}, el('p', { textContent: undo.text }), row(btn('Undo', takeBack))) : null,
+    ...(cats.length ? part(c ? 'Subcategories' : 'Categories', cats, pickC) : []), ...(items.length ? part('Items', items.map(i => [i.id, `${i.name}, ${status(i)}`]), pickI) : []),
+    cats.length || items.length ? el('section', {}, h2('With what you selected'), count, act.wrap, to.wrap, root.wrap, row(btn('Apply', apply, true))) : el('p', { textContent: 'There is nothing here to edit.' }));
+}
+async function takeBack() {
+  const u = undo; if (!u || u.at !== changes) return say('That can no longer be undone.');
+  if (await change(s => {
+    for (const key of ['cats', 'items']) {
+      const old = new Map(u.before[key].map(x => [x.id, x])), t = Date.now();
+      for (const x of s[key]) if (!old.has(x.id)) s.removed[x.id] = t;
+      const now = new Map(s[key].map(x => [x.id, x]));
+      s[key] = u.before[key].map(x => { delete s.removed[x.id]; return JSON.stringify(now.get(x.id)) === JSON.stringify(x) ? x : { ...x, updated: t + 1 }; });
+    }
+  })) { undo = null; route(); say('Undone.'); }
 }
 
 /* ---------- files in and out ---------- */
@@ -467,7 +585,7 @@ function sync() {
 }
 function soon() { if (!box?.refresh) return; if (syncing) again = true; clearTimeout(timer); timer = setTimeout(sync, 2500); }
 /* Shows changes from elsewhere without moving the person, and never while they are typing. */
-const busyPage = () => /#\/(add|import|manage|search|sync|i\/.*\/edit|c\/.*\/manage)/.test(location.hash);
+const busyPage = () => /#\/(add|import|manage|search|sync|bulk|i\/.*\/edit|c\/.*\/manage)/.test(location.hash);
 function refresh() {
   if (busyPage()) return;
   const f = document.activeElement, y = scrollY; focusNext = f?.id || null; const kept = came; came = null;
@@ -507,6 +625,7 @@ function route() {
   if (a === 'add') return itemForm(null, c?.id);
   if (a === 'search') return search(c);
   if (a === 'manage') return manageHome();
+  if (a === 'bulk') return bulk(c);
   if (a === 'sync' && DROPBOX_KEY) return syncPage();
   if (a === 'import') return importPage(c);
   home();
