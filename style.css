@@ -1,0 +1,28 @@
+:root{color-scheme:light dark;--bg:#fff;--ink:#14202b;--line:#6d7f8f;--act:#7a3d9a;--soft:#e9f0f6}
+@media (prefers-color-scheme:dark){:root{--bg:#0f171e;--ink:#eaf1f6;--line:#8496a6;--act:#dcb3f5;--soft:#1b2833}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:1.0625rem/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:860px;margin:0 auto;padding:max(16px,env(safe-area-inset-top)) 16px 110px}
+h1{font-size:clamp(1.7rem,5vw,2.4rem);line-height:1.15;margin:12px 0;overflow-wrap:anywhere}
+h2{font-size:1.4rem;margin:30px 0 8px;overflow-wrap:anywhere}
+h1:focus{outline:none}
+a{color:var(--act);overflow-wrap:anywhere}
+button,.btn,input,select,textarea{font:inherit;color:inherit}
+button,.btn{display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border:2px solid var(--act);border-radius:8px;background:transparent;color:var(--act);cursor:pointer;text-decoration:none}
+.main{background:var(--act);color:var(--bg)}
+input:not([type=checkbox]):not([type=radio]),select,textarea{display:block;width:100%;min-height:44px;padding:8px 10px;border:2px solid var(--line);border-radius:8px;background:var(--bg)}
+input[type=checkbox],input[type=radio]{width:24px;height:24px;flex:none;accent-color:#7a3d9a}
+:focus-visible{outline:4px solid var(--act);outline-offset:3px}
+ul{list-style:none;margin:0;padding:0}
+li{border-top:1px solid var(--line);padding:10px 0}
+.big{display:flex;min-height:48px;align-items:center;font-size:1.15rem;font-weight:650}
+.check,.opts label{display:flex;gap:12px;align-items:center;min-height:44px;font-weight:600}
+.opts{display:flex;flex-wrap:wrap;gap:0 22px}
+fieldset{border:0;margin:14px 0;padding:0}legend{font-weight:700;padding:0}
+form p,.f{margin:0 0 14px}.f>label{display:block;font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+summary{min-height:44px;display:list-item;padding:8px 0;cursor:pointer;color:var(--act)}
+.pre{white-space:pre-line;margin:0 0 10px;overflow-wrap:anywhere}
+#msg:not(:empty){position:fixed;left:0;right:0;bottom:0;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:#3b1f4a;color:#fff;font-weight:600}
+.path{margin:0}.back{margin-top:4px}
+dl{margin:18px 0}dt{font-weight:700}dd{margin:0 0 14px;white-space:pre-line;overflow-wrap:anywhere}

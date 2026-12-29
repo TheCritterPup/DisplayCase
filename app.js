@@ -1,0 +1,381 @@
+'use strict';
+(() => {
+const APP = 'DisplayCase', VERSION = '1.0', PAGE = 150;
+/* Ready-made categories offered on first launch, with the extra fields each one starts with. */
+const READY = {
+  'Music': ['Artist', 'Format', 'Year'], 'Movies': ['Format', 'Year'], 'Books': ['Author', 'Series', 'Format'],
+  'Video games': ['Platform', 'Publisher'], 'Board games': ['Publisher', 'Players'], 'Card games': ['Publisher', 'Set'], 'Tabletop games': ['System', 'Publisher'],
+  'Clothing': ['Brand', 'Size'], 'Coins': ['Country', 'Year', 'Condition'], 'Action figures': ['Maker', 'Line', 'Size'], 'Statues': ['Maker', 'Line', 'Size'], 'Miscellaneous collectibles': ['Maker', 'Year']
+};
+const $ = i => document.getElementById(i), view = $('view');
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+const norm = s => String(s ?? '').trim();
+const same = (a, b) => norm(a).toLowerCase() === norm(b).toLowerCase();
+const az = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+const webLink = s => /^https?:\/\//i.test(s || '');
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+let sayTimer;
+function say(t) { clearTimeout(sayTimer); $('msg').textContent = ''; setTimeout(() => { $('msg').textContent = t; }, 80); sayTimer = setTimeout(() => { $('msg').textContent = ''; }, 8000); }
+
+/* ---------- storage ---------- */
+const empty = () => ({ app: 'displaycase', version: 2, started: false, cats: [], items: [], removed: {} });
+let db, state = empty();
+const openDb = () => new Promise((ok, no) => {
+  const r = indexedDB.open('displaycase', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+/* Reads the newest saved copy and changes it in one step, so two open windows can't overwrite each other. */
+function step(fn) {
+  return new Promise((ok, no) => {
+    const tx = db.transaction('kv', fn ? 'readwrite' : 'readonly'), s = tx.objectStore('kv'), g = s.get('state');
+    let next, err;
+    g.onsuccess = () => { try { next = g.result || empty(); if (fn) { fn(next); s.put(next, 'state'); } } catch (e) { err = e; tx.abort(); } };
+    tx.oncomplete = () => ok(next); tx.onerror = tx.onabort = () => no(err || tx.error);
+  });
+}
+const chan = 'BroadcastChannel' in window ? new BroadcastChannel('displaycase') : null;
+async function change(fn) {
+  try { state = await step(fn); chan?.postMessage(1); return true; }
+  catch (e) { say('That could not be saved. ' + (e?.message || '')); return false; }
+}
+const touch = x => { x.updated = Date.now(); return x; };
+const catOf = (id, s = state) => s.cats.find(c => c.id === id);
+const itemOf = (id, s = state) => s.items.find(i => i.id === id);
+const kids = (id, s = state) => s.cats.filter(c => (c.parent || null) === (id || null)).sort(az);
+function line(c, s = state) { const a = []; for (let n = 0; c && n < 50; n++) { a.unshift(c); c = catOf(c.parent, s); } return a; }
+const path = (c, s) => line(c, s).map(x => x.name).join(', ');
+function inside(id, s = state) { const all = new Set([id]); for (let grew = true; grew;) { grew = false; for (const c of s.cats) if (!all.has(c.id) && all.has(c.parent)) { all.add(c.id); grew = true; } } return all; }
+const wordFor = c => [...line(c)].reverse().find(x => x.word)?.word || 'Owned';
+const status = i => { const w = wordFor(catOf(i.cat)).toLowerCase(); return i.owned ? w : 'not ' + w; };
+const fieldsFor = c => { const a = []; for (const x of line(c)) for (const f of x.fields || []) if (!a.some(y => same(y, f))) a.push(f); return a; };
+/* Finds or makes nested categories, so "DC\McFarlane" makes DC with McFarlane inside it. */
+function ensure(s, parent, names, fields) {
+  let at = parent || null;
+  for (const n of names) {
+    let c = s.cats.find(x => (x.parent || null) === at && same(x.name, n));
+    if (!c) { c = touch({ id: uid(), name: n, parent: at, fields: at ? [] : [...(fields || READY[Object.keys(READY).find(k => same(k, n))] || [])] }); s.cats.push(c); }
+    at = c.id;
+  }
+  return at;
+}
+const split = t => t.split(/[\\>]/).map(norm).filter(Boolean);
+
+/* ---------- page helpers ---------- */
+function el(tag, props = {}, ...kid) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k in e ? e[k] = v : e.setAttribute(k, v);
+  e.append(...kid.filter(x => x != null)); return e;
+}
+let fid = 0;
+function field(label, value = '', opt = {}) {
+  const id = 'f' + (++fid);
+  const input = opt.options ? el('select', { id }, ...opt.options.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return el('option', { value: v, textContent: t }); }))
+    : opt.long ? el('textarea', { id, rows: 3 }) : el('input', { id, type: opt.type || 'text', autocomplete: 'off' });
+  input.value = value ?? '';
+  return { wrap: el('div', { className: 'f' }, el('label', { htmlFor: id, textContent: label }), input), input, get value() { return norm(input.value); } };
+}
+const btn = (t, fn, main) => el('button', { type: 'button', textContent: t, className: main ? 'main' : '', onclick: fn });
+const sub = t => el('button', { type: 'submit', className: 'main', textContent: t });
+const link = (t, h, cls = 'btn', id) => { const a = el('a', { href: h, textContent: t, className: cls }); if (id) a.id = id; return a; };
+const row = (...a) => el('div', { className: 'row' }, ...a);
+const ul = a => { const u = el('ul', {}, ...a.map(x => el('li', {}, x))); u.setAttribute('role', 'list'); return u; };
+const form = (fn, ...a) => el('form', { onsubmit: e => { e.preventDefault(); fn(e); } }, ...a);
+const h2 = t => el('h2', { textContent: t });
+let focusNext = null, came = null;
+function page(id, title, ...a) {
+  document.title = title === APP ? APP : title + ' - ' + APP;
+  const h = el('h1', { textContent: title, tabIndex: -1 });
+  view.replaceChildren(...[h, ...a].filter(Boolean));
+  const t = $(focusNext) || (came && came !== id && $('l-' + came)); focusNext = null; came = id;
+  if (!t) scrollTo(0, 0);
+  (t || h).focus();
+}
+const go = h => { if (location.hash === h) route(); else location.hash = h; };
+const catHash = id => id ? '#/c/' + id : '#/';
+const backTo = c => el('p', { className: 'back' }, link('Back to ' + (c ? c.name : 'all categories'), catHash(c?.id)));
+function paged(all, make, box) {
+  let n = PAGE;
+  const draw = first => {
+    const parts = [ul(all.slice(0, n).map(make))];
+    if (all.length > n) parts.push(btn(`Show more, ${all.length - n} left`, () => { const at = n; n += PAGE; draw(at); }));
+    box.replaceChildren(...parts);
+    if (first) box.querySelectorAll('li')[first]?.querySelector('a,input')?.focus();
+  };
+  draw(); return box;
+}
+function catLink(c) {
+  const all = inside(c.id), n = state.items.filter(i => all.has(i.cat));
+  return link(`${c.name}, ${plural(n.length, 'item')}`, '#/c/' + c.id, 'big', 'l-' + c.id);
+}
+const itemLink = i => link(`${i.name}, ${status(i)}`, '#/i/' + i.id, 'big', 'l-' + i.id);
+async function setOwned(id, box) {
+  const v = box.checked;
+  if (!await change(s => { const x = itemOf(id, s); if (!x) throw Error('That item was removed.'); x.owned = v; touch(x); })) box.checked = !v;
+}
+
+/* ---------- first launch ---------- */
+function welcome() {
+  const boxes = Object.keys(READY).map(n => [n, el('input', { type: 'checkbox' })]);
+  const done = async names => { if (await change(s => { s.started = true; for (const n of names) ensure(s, null, [n]); })) { route(); if (names.length) say(plural(names.length, 'category').replace('categorys', 'categories') + ' added.'); } };
+  page('home', 'What do you collect?',
+    el('p', { textContent: 'Choose as many as you like. You can add your own, or change these, at any time.' }),
+    form(() => done(boxes.filter(b => b[1].checked).map(b => b[0])),
+      ul(boxes.map(([n, b]) => el('label', { className: 'check' }, b, n))),
+      row(sub('Start'), btn('Skip', () => done([])), link('Import a list or backup', '#/import'))));
+}
+
+/* ---------- main pages ---------- */
+function home() {
+  if (!state.started && !state.cats.length) return welcome();
+  const top = kids(null);
+  page('home', APP,
+    row(top.length ? link('Add item', '#/add') : null, state.items.length ? link('Search', '#/search') : null, link('Manage', '#/manage')),
+    h2('Categories'), top.length ? ul(top.map(catLink)) : el('p', { textContent: 'None yet. Choose Manage to add one.' }));
+}
+let checking = null;
+function category(c) {
+  const p = catOf(c.parent), below = kids(c.id), items = state.items.filter(i => i.cat === c.id).sort(az);
+  if (c.sort === 'new') items.sort((a, b) => (b.added || 0) - (a.added || 0));
+  if (checking !== c.id) checking = null;
+  const word = wordFor(c), on = checking === c.id;
+  const list = el('div'), many = items.length ? btn(on ? 'Done checking off' : 'Check off items', () => { checking = on ? null : c.id; focusNext = 'many'; route(); }) : null;
+  if (many) many.id = 'many';
+  if (items.length) paged(items, on ? i => { const b = el('input', { type: 'checkbox', checked: !!i.owned }); b.onchange = () => setOwned(i.id, b); return el('label', { className: 'check' }, b, i.name); } : itemLink, list);
+  page(c.id, c.name, backTo(p),
+    p ? el('p', { className: 'path', textContent: 'In ' + path(p) }) : null,
+    row(link('Add item', '#/add/' + c.id), link('Search', '#/search/' + c.id), link('Manage', `#/c/${c.id}/manage`)),
+    below.length ? h2('Subcategories') : null, below.length ? ul(below.map(catLink)) : null,
+    items.length || !below.length ? h2('Items') : null, many, on ? el('p', { textContent: `Checked means ${word.toLowerCase()}.` }) : null,
+    items.length ? list : below.length ? null : el('p', { textContent: 'Nothing here yet.' }));
+}
+function item(i) {
+  const c = catOf(i.cat), w = wordFor(c), own = el('input', { type: 'checkbox', checked: !!i.owned }), d = el('dl');
+  own.onchange = () => setOwned(i.id, own);
+  const put = (k, v) => { if (v) d.append(el('dt', { textContent: k }), el('dd', {}, v)); };
+  put('Category', path(c));
+  const names = fieldsFor(c);
+  for (const f of [...names, ...Object.keys(i.extra || {}).filter(k => !names.some(n => same(n, k)))]) put(f, i.extra?.[Object.keys(i.extra).find(k => same(k, f))]);
+  put('Price', i.price); put('Description', i.description); put('Notes', i.notes);
+  if (webLink(i.link)) put('Link', el('a', { href: i.link, target: '_blank', rel: 'noopener', textContent: 'Open the page for ' + i.name }));
+  page(i.id, i.name, backTo(c), el('label', { className: 'check' }, own, w), d,
+    row(link('Edit', `#/i/${i.id}/edit`), btn('Remove', async () => {
+      if (!confirm(`Remove ${i.name}?`)) return;
+      if (await change(s => { s.items = s.items.filter(x => x.id !== i.id); s.removed[i.id] = Date.now(); })) { go(catHash(i.cat)); say(i.name + ' removed.'); }
+    })));
+}
+const tree = (skip = new Set()) => { const out = [], walk = p => { for (const c of kids(p)) if (!skip.has(c.id)) { out.push([c.id, path(c)]); walk(c.id); } }; walk(null); return out; };
+let lastCat = null;
+function itemForm(i, start) {
+  const opts = tree();
+  if (!opts.length) { go('#/manage'); return say('Add a category first.'); }
+  const typed = { ...(i?.extra || {}) };
+  const name = field('Name', i?.name), cat = field('Category', i?.cat || start || (catOf(lastCat) ? lastCat : opts[0][0]), { options: opts });
+  const label = el('span'), own = el('input', { type: 'checkbox', checked: !!i?.owned }), box = el('div');
+  let extra = [];
+  const draw = () => {
+    for (const [f, x] of extra) typed[f] = x.value;
+    const c = catOf(cat.input.value); label.textContent = wordFor(c);
+    extra = fieldsFor(c).map(f => [f, field(f, typed[Object.keys(typed).find(k => same(k, f))])]); box.replaceChildren(...extra.map(x => x[1].wrap));
+  };
+  cat.input.onchange = draw; draw();
+  const price = field('Price', i?.price), desc = field('Description', i?.description, { long: true }), notes = field('Notes', i?.notes, { long: true }), url = field('Link', i?.link);
+  const more = i ? null : el('button', { type: 'submit', value: 'more', textContent: 'Add and start another' });
+  page(i ? i.id + '-edit' : 'add', i ? 'Edit ' + i.name : 'Add item', form(async e => {
+    if (!name.value) { say('Please type a name.'); return name.input.focus(); }
+    if (url.value && !webLink(url.value)) { say('The link needs to start with https, colon, slash, slash.'); return url.input.focus(); }
+    for (const [f, x] of extra) typed[f] = x.value;
+    const id = i?.id || uid(), k = cat.input.value, keep = Object.fromEntries(Object.entries(typed).filter(([, v]) => v));
+    if (!await change(s => {
+      if (!catOf(k, s)) throw Error('That category was removed.');
+      let x = itemOf(id, s); if (!x) s.items.push(x = { id, added: Date.now() });
+      Object.assign(x, { cat: k, name: name.value, owned: own.checked, price: price.value, description: desc.value, notes: notes.value, link: url.value, extra: keep }); touch(x);
+    })) return;
+    lastCat = k;
+    if (i) { go('#/i/' + id); say('Saved.'); }
+    else if (e.submitter?.value === 'more') { itemForm(null, k); view.querySelector('input').focus(); say(name.value + ' added. Ready for the next one.'); }
+    else { focusNext = 'l-' + id; go(catHash(k)); say(name.value + ' added.'); }
+  }, name.wrap, cat.wrap, el('label', { className: 'check' }, own, label), box, price.wrap, desc.wrap, notes.wrap, url.wrap,
+    row(sub(i ? 'Save' : 'Add item'), more, link('Cancel', i ? '#/i/' + i.id : catHash(start)))));
+}
+const last = {};
+function search(c) {
+  const key = c?.id || 'all', F = last[key] ||= { q: '', show: 'all' }, scope = c ? inside(c.id) : null, w = c ? wordFor(c) : 'Owned';
+  const q = field('Search for', F.q, { type: 'search' }), out = el('div');
+  const draw = tell => {
+    const words = F.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = state.items.filter(i => (!scope || scope.has(i.cat)) && (F.show === 'all' || (F.show === 'yes') === !!i.owned)
+      && (!words.length || (t => words.every(x => t.includes(x)))([i.name, path(catOf(i.cat)), i.description, i.notes, ...Object.values(i.extra || {})].join(' ').toLowerCase())));
+    const parts = []; let left = PAGE * 2;
+    for (const [id, p] of tree()) {
+      const g = hits.filter(i => i.cat === id).sort(az); if (!g.length || left <= 0) continue;
+      parts.push(h2(p), ul(g.slice(0, left).map(itemLink))); left -= g.length;
+    }
+    if (!hits.length) parts.push(el('p', { textContent: 'Nothing found.' }));
+    if (left < 0) parts.push(el('p', { textContent: `Showing the first ${PAGE * 2} of ${hits.length}. Search for something more specific to narrow it down.` }));
+    out.replaceChildren(...parts); if (tell) say(plural(hits.length, 'item') + ' found.');
+  };
+  let t; q.input.oninput = () => { clearTimeout(t); t = setTimeout(() => { F.q = q.value; draw(true); }, 500); };
+  const show = el('fieldset', {}, el('legend', { textContent: 'Show' }), el('div', { className: 'opts' }, ...[['all', 'Everything'], ['no', 'Not ' + w.toLowerCase()], ['yes', w]].map(([v, n]) =>
+    el('label', {}, el('input', { type: 'radio', name: 'show', checked: F.show === v, onchange: () => { F.show = v; draw(true); } }), n))));
+  draw();
+  page('search', c ? 'Search ' + c.name : 'Search', backTo(c), q.wrap, show, out);
+}
+
+/* ---------- managing ---------- */
+const addCatForm = (parent, word) => {
+  const n = field('New ' + word + ' name'); n.input.id = 'new-cat'; n.wrap.firstChild.htmlFor = 'new-cat';
+  return form(async () => {
+    const names = split(n.value); if (!names.length) return n.input.focus();
+    let first; const old = kids(parent).some(x => same(x.name, names[0])) && names.length === 1; if (old) return say(names[0] + ' is already there.');
+    if (await change(s => { s.started = true; first = ensure(s, parent, names); })) { focusNext = 'new-cat'; route(); say(names.join(', ') + ' added.'); }
+  }, n.wrap, el('button', { type: 'submit', textContent: 'Add ' + word }));
+};
+function manageHome() {
+  const left = Object.keys(READY).filter(n => !kids(null).some(c => same(c.name, n)));
+  const pick = field('Ready-made category', left[0], { options: left });
+  page('manage', 'Manage DisplayCase', backTo(null),
+    h2('Add a category'), addCatForm(null, 'category'), el('p', { textContent: 'To make several levels at once, put a backslash between them, like Statues\\Marvel\\Gallery.' }),
+    left.length ? form(async () => { const n = pick.input.value; if (await change(s => { s.started = true; ensure(s, null, [n]); })) { focusNext = 'new-cat'; route(); say(n + ' added.'); } }, pick.wrap, el('button', { type: 'submit', textContent: 'Add ready-made category' })) : null,
+    h2('Your data'), el('p', { textContent: 'Everything is saved on this device only. To move it to another device, or keep it safe, save a backup file and import it there.' }),
+    row(btn('Save a backup file', backup), link('Import a list or backup', '#/import'), state.items.length ? btn('Export as a spreadsheet file', () => exportCsv(null)) : null),
+    el('p', { textContent: 'DisplayCase version ' + VERSION }));
+}
+function manage(c) {
+  const edit = async (fn, msg, focus) => { if (await change(s => { const x = catOf(c.id, s); if (!x) throw Error('That category was removed.'); fn(x, s); touch(x); })) { focusNext = focus; route(); say(msg); } };
+  const within = inside(c.id), name = field('Name', c.name), word = field('Checkbox label, such as Owned, Read or Watched', wordFor(c));
+  const where = field('Keep inside', c.parent || '', { options: [['', 'Nothing, make it a main category'], ...tree(within)] }), sort = field('Order of items', c.sort || 'az', { options: [['az', 'A to Z'], ['new', 'Newest first']] });
+  const own = c.fields || [], got = fieldsFor(catOf(c.parent)), nf = field('New field name'); nf.input.id = 'new-field'; nf.wrap.firstChild.htmlFor = 'new-field';
+  const each = (s, f) => s.items.forEach(i => { if (within.has(i.cat) && i.extra) f(i); });
+  page(c.id + '-manage', 'Manage ' + c.name, backTo(c),
+    h2('Add a subcategory'), addCatForm(c.id, 'subcategory'),
+    h2('Settings'), form(() => {
+      if (!name.value || !word.value) return say('The name and checkbox label can\'t be blank.');
+      const to = where.input.value || null;
+      if (state.cats.some(x => x.id !== c.id && (x.parent || null) === to && same(x.name, name.value))) return say('There is already a category called ' + name.value + ' there.');
+      edit((x, s) => { if (to && inside(c.id, s).has(to)) throw Error('A category can\'t go inside itself.'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; x.parent = to; x.sort = sort.input.value; }, 'Saved.', 'save-set');
+    }, name.wrap, where.wrap, word.wrap, sort.wrap, el('button', { type: 'submit', id: 'save-set', textContent: 'Save settings' })),
+    h2('Extra fields'), el('p', { textContent: (got.length ? `Already included from the category above: ${got.join(', ')}. ` : '') + 'Every item also has price, description, notes and link.' }),
+    own.length ? ul(own.map(f => el('div', {}, el('strong', { textContent: f }), row(
+      btn('Rename ' + f, () => { const v = norm(prompt('New name for ' + f, f)); if (!v || v === f) return; if (fieldsFor(c).some(y => y !== f && same(y, v))) return say(v + ' is already there.'); edit((x, s) => { x.fields[x.fields.indexOf(f)] = v; each(s, i => { if (f in i.extra) { i.extra[v] = i.extra[f]; delete i.extra[f]; touch(i); } }); }, 'Renamed to ' + v + '.', 'new-field'); }),
+      btn('Delete ' + f, () => { if (confirm(`Delete the field ${f}, and what is typed in it on every item here?`)) edit((x, s) => { x.fields = x.fields.filter(y => y !== f); each(s, i => { if (f in i.extra) { delete i.extra[f]; touch(i); } }); }, f + ' deleted.', 'new-field'); }))))) : null,
+    form(() => { const v = nf.value; if (!v) return nf.input.focus(); if (fieldsFor(c).some(y => same(y, v))) return say(v + ' is already there.'); edit(x => { (x.fields ||= []).push(v); }, v + ' added.', 'new-field'); }, nf.wrap, el('button', { type: 'submit', textContent: 'Add field' })),
+    h2('Import, export or delete'), row(link('Import into ' + c.name, '#/import/' + c.id), btn('Export as a spreadsheet file', () => exportCsv(c)), btn('Delete ' + c.name, async () => {
+      const n = state.items.filter(i => within.has(i.cat)).length, k = within.size - 1;
+      if (!confirm(`Delete ${c.name}${k || n ? `, with ${k ? (k === 1 ? '1 subcategory' : k + ' subcategories') + ' and ' : ''}${plural(n, 'item')}` : ''}? This can't be undone.`)) return;
+      if (await change(s => { const all = inside(c.id, s), t = Date.now(); for (const i of s.items) if (all.has(i.cat)) s.removed[i.id] = t; for (const id of all) s.removed[id] = t; s.items = s.items.filter(i => !all.has(i.cat)); s.cats = s.cats.filter(x => !all.has(x.id)); })) { go(catHash(c.parent)); say(c.name + ' deleted.'); }
+    })));
+}
+
+/* ---------- files in and out ---------- */
+function download(name, text, type) {
+  const a = el('a', { href: URL.createObjectURL(new Blob([text], { type })) }); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+function backup() { download(`DisplayCase backup ${new Date().toLocaleDateString('en-CA')}.json`, JSON.stringify(state, null, 1), 'application/json'); say('Backup file saved.'); }
+function exportCsv(c) {
+  const all = c ? inside(c.id) : null, items = state.items.filter(i => !all || all.has(i.cat)), f = [];
+  for (const i of items) for (const k of [...fieldsFor(catOf(i.cat)), ...Object.keys(i.extra || {})]) if (!f.some(y => same(y, k))) f.push(k);
+  const cell = v => /[",\r\n]/.test(v = String(v ?? '')) ? `"${v.replace(/"/g, '""')}"` : v;
+  const get = (i, k) => i.extra?.[Object.keys(i.extra).find(y => same(y, k))];
+  const rows = [['Name', 'Category', 'Owned', ...f, 'Price', 'Description', 'Notes', 'Link']];
+  for (const [id, ] of tree()) for (const i of items.filter(x => x.cat === id).sort(az)) rows.push([i.name, line(catOf(id)).map(x => x.name).join('\\'), i.owned ? 'Yes' : 'No', ...f.map(k => get(i, k)), i.price, i.description, i.notes, i.link]);
+  download((c ? c.name.replace(/[^\p{L}\p{N} _-]/gu, '') : APP) + '.csv', '\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv'); say('Spreadsheet file saved.');
+}
+function parseCsv(t) {
+  const rows = []; let r = [], v = '', q = false; t = t.replace(/^\ufeff/, '');
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (q) { if (ch === '"') { if (t[i + 1] === '"') { v += '"'; i++; } else q = false; } else v += ch; }
+    else if (ch === '"' && v === '') q = true; else if (ch === ',') { r.push(v); v = ''; }
+    else if (ch === '\n') { r.push(v.replace(/\r$/, '')); rows.push(r); r = []; v = ''; } else v += ch;
+  }
+  if (v || r.length) { r.push(v.replace(/\r$/, '')); rows.push(r); }
+  return rows.filter(x => x.some(norm));
+}
+const STD = ['name', 'category', 'owned', 'price', 'description', 'notes', 'link'];
+const ALIAS = { title: 'name', item: 'name', genre: 'category', url: 'link', have: 'owned', read: 'owned', watched: 'owned', summary: 'description' };
+function fromCsv(t, assume) {
+  const [head, ...rows] = parseCsv(t), used = new Set();
+  const map = (head || []).map(h => { const l = norm(h).toLowerCase(), k = STD.includes(l) ? l : ALIAS[l]; if (!k || used.has(k)) return null; used.add(k); return k; });
+  if (!used.has('name')) throw Error('The first line needs a column called Name or Title.');
+  return { fields: head.map(norm).filter((h, n) => h && !map[n] && rows.some(r => norm(r[n]))), items: rows.map(r => {
+    const i = { owned: assume, extra: {} };
+    r.forEach((v, n) => { v = norm(v); if (map[n] === 'owned') i.owned = /^(yes|true|1|x|y|owned|read|watched)$/i.test(v); else if (map[n]) i[map[n]] = v; else if (v && norm(head[n])) i.extra[norm(head[n])] = v; });
+    return i;
+  }).filter(i => i.name) };
+}
+const clean = i => ({ id: norm(i.id) || uid(), cat: i.cat, name: norm(i.name), owned: i.owned === true, price: norm(i.price), description: norm(i.description), notes: norm(i.notes), link: norm(i.link), extra: Object.fromEntries(Object.entries(i.extra || {}).map(([k, v]) => [k, norm(v)]).filter(x => x[1])), added: +i.added || Date.now(), updated: +i.updated || Date.now() });
+/* Puts a plain list into a category. Its own Category column becomes subcategories. */
+function addList(s, to, list) {
+  const c = catOf(to, s); for (const f of list.fields || []) if (!line(c, s).some(x => (x.fields || []).some(y => same(y, f)))) (c.fields ||= []).push(f);
+  touch(c); list.items.forEach((i, n) => s.items.push(clean({ ...i, id: '', added: Date.now() + n, cat: ensure(s, to, split(norm(i.category))) })));
+}
+/* Joins a backup into what is here. The newer version of each thing wins, and removals carry over. */
+function merge(s, from) {
+  s.started = true;
+  for (const [id, t] of Object.entries(from.removed || {})) s.removed[id] = Math.max(s.removed[id] || 0, +t || 0);
+  const join = (mine, theirs) => { for (const n of theirs) { const at = mine.findIndex(x => x.id === n.id); if (at < 0) mine.push(n); else if (n.updated > (mine[at].updated || 0)) mine[at] = n; } };
+  const swap = {}; // the same category made separately on two devices becomes one
+  const cats = from.cats.filter(c => c && norm(c.id) && norm(c.name)).map(c => ({ id: norm(c.id), name: norm(c.name), parent: c.parent ? norm(c.parent) : null, fields: (c.fields || []).map(norm).filter(Boolean), word: norm(c.word), sort: c.sort === 'new' ? 'new' : 'az', updated: +c.updated || 0 }));
+  const go = p => { for (const c of cats.filter(x => x.parent === p)) { const par = p ? swap[p] || p : null; if (!catOf(c.id, s)) { const twin = s.cats.find(x => (x.parent || null) === par && same(x.name, c.name) && !cats.some(y => y.id === x.id)); if (twin) { swap[c.id] = twin.id; for (const f of c.fields) if (!(twin.fields ||= []).some(y => same(y, f))) twin.fields.push(f); } } go(c.id); } };
+  go(null);
+  join(s.cats, cats.filter(c => !swap[c.id]).map(c => ({ ...c, parent: swap[c.parent] || c.parent })));
+  join(s.items, from.items.filter(i => i && norm(i.name)).map(i => clean({ ...i, cat: swap[i.cat] || i.cat })));
+  const alive = x => !(s.removed[x.id] && s.removed[x.id] >= (x.updated || 0));
+  s.cats = s.cats.filter(alive); s.items = s.items.filter(alive);
+  for (const c of s.cats) { if (c.parent && !catOf(c.parent, s)) c.parent = null; const seen = new Set([c.id]); for (let p = catOf(c.parent, s); p; p = catOf(p.parent, s)) { if (seen.has(p.id)) { c.parent = null; break; } seen.add(p.id); } }
+  const lost = s.items.filter(i => !catOf(i.cat, s)); if (lost.length) { const id = ensure(s, null, ['Unsorted'], []); lost.forEach(i => { i.cat = id; }); }
+}
+/* Backups from the first version, which had collections with one level of categories. */
+function upgrade(o) {
+  const n = { cats: [], items: [], removed: o.removed || {} };
+  for (const c of o.collections) {
+    n.cats.push({ id: c.id, name: c.name, parent: null, fields: c.fields, word: c.word, updated: c.updated });
+    const at = k => { const id = c.id + '-' + norm(k).toLowerCase(); if (!n.cats.some(x => x.id === id)) n.cats.push({ id, name: k, parent: c.id, fields: [], updated: c.updated }); return id; };
+    (c.categories || []).forEach(at); for (const i of c.items) n.items.push({ ...i, cat: norm(i.category) ? at(i.category) : c.id });
+  }
+  return n;
+}
+function importPage(c) {
+  const file = el('input', { type: 'file', id: 'file', accept: '.json,.csv,application/json,text/csv' }), own = el('input', { type: 'checkbox' });
+  const to = field('Put a list into', c?.id || '', { options: [['', 'A new category named after the file'], ...tree()] });
+  page('import', 'Import', backTo(c), el('p', { textContent: 'Choose a DisplayCase backup, or a CSV spreadsheet file with a Name or Title column. Other columns become extra fields, and a Category column becomes subcategories.' }), form(async () => {
+    const x = file.files[0]; if (!x) { say('Choose a file first.'); return file.focus(); }
+    try {
+      const t = await x.text(), name = x.name.replace(/\.\w+$/, ''); let list, whole;
+      if (/\.csv$/i.test(x.name)) list = fromCsv(t, own.checked);
+      else {
+        const j = JSON.parse(t);
+        if (j?.app === 'displaycase' && Array.isArray(j.cats) && Array.isArray(j.items)) whole = j;
+        else if (j?.app === 'my-collections' && Array.isArray(j.collections) && j.collections.every(k => Array.isArray(k?.items))) whole = upgrade(j);
+        else if (Array.isArray(j?.items)) list = { items: j.items.filter(i => i && norm(i.name)) };
+        else throw Error('It is not a DisplayCase backup.');
+      }
+      let id = to.input.value;
+      if (await change(s => { if (whole) return merge(s, whole); s.started = true; id ||= ensure(s, null, [name]); addList(s, id, list); })) { go(whole ? '#/' : catHash(id)); say(whole ? 'Backup imported.' : plural(list.items.length, 'item') + ' imported.'); }
+    } catch (e) { say('That file could not be imported. ' + (e instanceof SyntaxError ? 'It is not a readable list.' : e.message)); }
+  }, el('div', { className: 'f' }, el('label', { htmlFor: 'file', textContent: 'File' }), file), to.wrap, el('label', { className: 'check' }, own, 'If a spreadsheet has no Owned column, mark everything as owned'), row(sub('Import'), link('Cancel', catHash(c?.id)))));
+}
+
+/* ---------- moving between pages ---------- */
+function route() {
+  const [, a, id, act] = location.hash.split('/'), c = catOf(id), i = itemOf(id);
+  if (a !== 'c') checking = null;
+  if (a === 'c' && c) return act === 'manage' ? manage(c) : category(c);
+  if (a === 'i' && i) return act === 'edit' ? itemForm(i) : item(i);
+  if (a === 'add') return itemForm(null, c?.id);
+  if (a === 'search') return search(c);
+  if (a === 'manage') return manageHome();
+  if (a === 'import') return importPage(c);
+  home();
+}
+(async () => {
+  try { db = await openDb(); state = await step(); }
+  catch (e) { return page('home', APP, el('p', { textContent: 'This browser is not letting DisplayCase save anything, so it can\'t run. Private browsing can cause this.' })); }
+  addEventListener('hashchange', route);
+  if (chan) chan.onmessage = async () => { state = await step(); if (!document.hasFocus() && !/#\/(add|import|manage|search|i\/.*edit|c\/.*manage)/.test(location.hash)) route(); };
+  route();
+  navigator.storage?.persist?.().catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+})();
