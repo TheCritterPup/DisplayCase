@@ -24,5 +24,5 @@ form p,.f{margin:0 0 14px}.f>label{display:block;font-weight:600}
 summary{min-height:44px;display:list-item;padding:8px 0;cursor:pointer;color:var(--act)}
 .pre{white-space:pre-line;margin:0 0 10px;overflow-wrap:anywhere}
 #msg:not(:empty){position:fixed;left:0;right:0;bottom:0;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:#3b1f4a;color:#fff;font-weight:600}
-.path{margin:0}.back{margin-top:4px}
+.path{margin:0}nav .row{margin:0}
 dl{margin:18px 0}dt{font-weight:700}dd{margin:0 0 14px;white-space:pre-line;overflow-wrap:anywhere}

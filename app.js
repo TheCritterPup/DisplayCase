@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.0', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.1', PAGE = 150;
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
 const READY = {
   'Music': ['Artist', 'Format', 'Year'], 'Movies': ['Format', 'Year'], 'Books': ['Author', 'Series', 'Format'],
@@ -86,14 +86,18 @@ let focusNext = null, came = null;
 function page(id, title, ...a) {
   document.title = title === APP ? APP : title + ' - ' + APP;
   const h = el('h1', { textContent: title, tabIndex: -1 });
-  view.replaceChildren(...[h, ...a].filter(Boolean));
+  a = a.filter(Boolean);
+  // Every page but the first starts with Home, then Back when there is somewhere closer to go back to.
+  const back = a.find(x => x.classList.contains('back'));
+  const nav = id === 'home' ? null : el('nav', { 'aria-label': 'Main' }, row(link('Home', '#/'), back));
+  view.replaceChildren(...[nav, h, ...a.filter(x => x !== back)].filter(Boolean));
   const t = $(focusNext) || (came && came !== id && $('l-' + came)); focusNext = null; came = id;
   if (!t) scrollTo(0, 0);
   (t || h).focus();
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
 const catHash = id => id ? '#/c/' + id : '#/';
-const backTo = c => el('p', { className: 'back' }, link('Back to ' + (c ? c.name : 'all categories'), catHash(c?.id)));
+const backTo = c => c ? link('Back to ' + c.name, catHash(c.id), 'btn back') : null;
 function paged(all, make, box) {
   let n = PAGE;
   const draw = first => {
