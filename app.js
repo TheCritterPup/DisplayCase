@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.6.1', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.6.2', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -120,6 +120,7 @@ function page(id, title, ...a) {
   (t || h).focus();
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
+const addBtn = c => btn('Add item', () => go('#/add' + (c ? '/' + c.id : '')), true);
 const catHash = id => id ? '#/c/' + id : '#/';
 const backTo = c => c ? link('Back to ' + c.name, catHash(c.id), 'btn back') : null;
 function paged(all, make, box) {
@@ -159,7 +160,7 @@ function home() {
   if (!state.started && !state.cats.length) return welcome();
   const top = kids(null);
   page('home', APP,
-    row(top.length ? link('Add item', '#/add') : null, state.items.length ? link('Search', '#/search') : null, link('Manage', '#/manage')),
+    row(addBtn(), state.items.length ? link('Search', '#/search') : null, link('Manage', '#/manage')),
     h2('Categories'), top.length ? ul(top.map(catLink)) : el('p', { textContent: 'No categories yet. You can add them from manage.' }));
 }
 let checking = null;
@@ -173,10 +174,11 @@ function category(c) {
   if (items.length) paged(items, on ? i => { const b = el('input', { type: 'checkbox', checked: !!i.owned }); b.onchange = () => setOwned(i.id, b); return el('label', { className: 'check' }, b, i.name); } : itemLink, list);
   page(c.id, c.name, backTo(p),
     p ? el('p', { className: 'path', textContent: 'In ' + path(p) }) : null,
-    row(link('Add item', '#/add/' + c.id), link('Search', '#/search/' + c.id), link('Manage', `#/c/${c.id}/manage`)),
+    row(addBtn(c), link('Search', '#/search/' + c.id), link('Manage', `#/c/${c.id}/manage`)),
     below.length ? h2('Subcategories') : null, below.length ? ul(below.map(catLink)) : null,
     items.length || !below.length ? h2('Items') : null, many, on ? el('p', { textContent: same(word, 'Owned') ? 'If you\'ve checked it, you have it.' : `Checked means ${word.toLowerCase()}.` }) : null,
-    items.length ? list : below.length ? null : el('p', { textContent: 'Nothing yet. Lots of space!' }));
+    items.length ? list : below.length ? null : el('p', { textContent: 'Nothing yet. Lots of space!' }),
+    items.length ? row(addBtn(c)) : null);
 }
 function item(i) {
   const c = catOf(i.cat), w = wordFor(c), own = el('input', { type: 'checkbox', checked: !!i.owned }), d = el('dl');
@@ -193,7 +195,7 @@ function item(i) {
     row(link('Edit', `#/i/${i.id}/edit`), btn('Remove', async () => {
       if (!confirm(`Remove ${i.name}?`)) return;
       if (await change(s => { s.items = s.items.filter(x => x.id !== i.id); s.removed[i.id] = Date.now(); })) { go(catHash(i.cat)); say(i.name + ' removed.'); }
-    })));
+    }), btn('Add item', () => go('#/add/' + c.id))));
   if (files.length) showFiles(files, media);
 }
 /* ---------- photos and sounds ---------- */
@@ -300,7 +302,7 @@ function gotPart(x) {
 }
 function itemForm(i, start) {
   const opts = tree();
-  if (!opts.length) { go('#/manage'); return say('You need a category to put this in.'); }
+  if (!opts.length) { focusNext = 'new-cat'; go('#/manage'); return say('You need a category to put this in.'); }
   const typed = { ...(i?.extra || {}) };
   const name = field('Name', i?.name), cat = field('Category', i?.cat || start || (catOf(lastCat) ? lastCat : opts[0][0]), { options: opts });
   const label = el('span'), own = el('input', { type: 'checkbox', checked: !!i?.owned }), box = el('div');
