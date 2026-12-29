@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.6.3', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.6.4', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -272,12 +272,19 @@ function filePart(start) {
       b.textContent = 'Stop recording'; say('Recording after the beep. Use the same button to stop.');
       await wait(3000); if (over) return; // spoken before the microphone opens, while VoiceOver is still loud
       session('play-and-record');
-      try { mic = await navigator.mediaDevices.getUserMedia({ audio: apple ? { echoCancellation: true } : { echoCancellation: false, noiseSuppression: false } }); }
+      try { mic = await navigator.mediaDevices.getUserMedia({ audio: apple ? { echoCancellation: true, channelCount: 1 } : { echoCancellation: false, noiseSuppression: false, channelCount: 1 } }); }
       catch { if (!over) { over = true; reset(); await release(); say('DisplayCase needs permission to use the microphone.'); } return; }
       if (over) return release();
       await beep([880]); if (over) return release();
       const type = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus'].find(t => MediaRecorder.isTypeSupported(t));
-      m = new MediaRecorder(mic, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 96000 });
+      // Mixes to one channel. A phone can hand over stereo with one side empty, which would play in one ear only.
+      let input = mic;
+      if (ctx?.state === 'running') try {
+        const from = ctx.createMediaStreamSource(mic), mix = ctx.createGain(), to = ctx.createMediaStreamDestination();
+        for (const n of [mix, to]) { n.channelCount = 1; n.channelCountMode = 'explicit'; n.channelInterpretation = 'speakers'; }
+        mix.gain.value = from.channelCount > 1 && mic.getAudioTracks()[0].getSettings().channelCount > 1 ? 1.6 : 1; from.connect(mix).connect(to); input = to.stream;
+      } catch { input = mic; }
+      m = new MediaRecorder(input, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 96000 });
       m.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
       m.onstop = async () => {
         over = true; reset(); if (gone) return release(); working++; await release([880, 660]);
