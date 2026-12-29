@@ -1,20 +1,28 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.3', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.4', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
 const READY = {
-  'Music': ['Artist', 'Format', 'Year'], 'Movies': ['Format', 'Year'], 'Books': ['Author', 'Series', 'Format'],
-  'Video games': ['Platform', 'Publisher'], 'Board games': ['Publisher', 'Players'], 'Card games': ['Publisher', 'Set'], 'Tabletop games': ['System', 'Publisher'],
-  'Clothing': ['Brand', 'Size'], 'Coins': ['Country', 'Year', 'Condition'], 'Action figures': ['Maker', 'Line', 'Size'], 'Statues': ['Maker', 'Line', 'Size'], 'Miscellaneous collectibles': ['Maker', 'Year']
+  'Music': ['Artist', 'Genre', 'Format', 'Year'], 'Movies': ['Genre', 'Format', 'Year'], 'Books': ['Author', 'Series', 'Genre', 'Format'],
+  'Video games': ['Platform', 'Genre', 'Publisher'], 'Board games': ['Genre', 'Publisher', 'Players'], 'Card games': ['Genre', 'Publisher', 'Set'], 'Tabletop games': ['System', 'Genre', 'Publisher'],
+  'Clothing': ['Brand', 'Size'], 'Coins': ['Country', 'Year', 'Condition'], 'Stamps': ['Country', 'Year', 'Face value', 'Condition'],
+  'Action figures': ['Maker', 'Line', 'Size', 'Accessories'], 'Statues': ['Maker', 'Line', 'Size', 'Material', 'Switch-outs'], 'Miscellaneous collectibles': ['Maker', 'Year']
 };
 const $ = i => document.getElementById(i), view = $('view');
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 const norm = s => String(s ?? '').trim();
 const same = (a, b) => norm(a).toLowerCase() === norm(b).toLowerCase();
 const az = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-const webLink = s => /^https?:\/\//i.test(s || '');
+/* Anything can be typed as a link. It becomes clickable when it looks like a web address. */
+const webAddress = s => { s = norm(s); return /^https?:\/\/\S+$/i.test(s) ? s : /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(s) ? 'https://' + s : null; };
+/* How an item was obtained. Kept with the extra fields under fixed names, so older copies of the app pass them along untouched. */
+const GOT = [['@date', 'Date obtained'], ['@how', 'Where or how you got it'], ['@from', 'Who it came from']];
+const hidden = k => k.startsWith('@');
+/* A date is a day (2026-12-28), a year (2015), or whatever someone typed. */
+const isDay = v => /^\d{4}-\d\d-\d\d$/.test(v || ''), isYear = v => /^\d{4}$/.test(v || '');
+const dateText = v => isDay(v) ? new Date(v + 'T12:00').toLocaleDateString([], { dateStyle: 'long' }) : v;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 let sayTimer;
 function say(t) { clearTimeout(sayTimer); $('msg').textContent = ''; setTimeout(() => { $('msg').textContent = t; }, 80); sayTimer = setTimeout(() => { $('msg').textContent = ''; }, 8000); }
@@ -163,9 +171,10 @@ function item(i) {
   const put = (k, v) => { if (v) d.append(el('dt', { textContent: k }), el('dd', {}, v)); };
   put('Category', path(c));
   const names = fieldsFor(c);
-  for (const f of [...names, ...Object.keys(i.extra || {}).filter(k => !names.some(n => same(n, k)))]) put(f, i.extra?.[Object.keys(i.extra).find(k => same(k, f))]);
+  for (const f of [...names, ...Object.keys(i.extra || {}).filter(k => !hidden(k) && !names.some(n => same(n, k)))]) put(f, i.extra?.[Object.keys(i.extra).find(k => same(k, f))]);
+  for (const [k, l] of GOT) put(l, k === '@date' ? dateText(i.extra?.[k]) : i.extra?.[k]);
   put('Price', i.price); put('Description', i.description); put('Notes', i.notes);
-  if (webLink(i.link)) put('Link', el('a', { href: i.link, target: '_blank', rel: 'noopener', textContent: 'Open the page for ' + i.name }));
+  const web = webAddress(i.link); if (!web) put('Link', i.link); else put('Link', el('a', { href: web, target: '_blank', rel: 'noopener', textContent: 'Open the page for ' + i.name }));
   page(i.id, i.name, backTo(c), el('label', { className: 'check' }, own, w), d,
     row(link('Edit', `#/i/${i.id}/edit`), btn('Remove', async () => {
       if (!confirm(`Remove ${i.name}?`)) return;
@@ -174,6 +183,20 @@ function item(i) {
 }
 const tree = (skip = new Set()) => { const out = [], walk = p => { for (const c of kids(p)) if (!skip.has(c.id)) { out.push([c.id, path(c)]); walk(c.id); } }; walk(null); return out; };
 let lastCat = null;
+/* The "How you got it" part of the form. It stays folded up until someone opens it or it has something in it. */
+function gotPart(x) {
+  const v = x['@date'] || '', kind = field('Date obtained', !v ? '' : isDay(v) ? 'day' : isYear(v) ? 'year' : 'own', { options: [['', 'No date'], ['day', 'Exact day'], ['year', 'Just the year'], ['own', 'In my own words']] });
+  const day = field('Day obtained', isDay(v) ? v : '', { type: 'date' }), year = field('Year obtained', isYear(v) ? v : ''), own = field('When you got it', v && !isDay(v) && !isYear(v) ? v : '');
+  year.input.inputMode = 'numeric'; const parts = { day, year, own };
+  const show = () => { for (const k in parts) parts[k].wrap.hidden = kind.input.value !== k; }; kind.input.onchange = show; show();
+  const how = field('Where or how you got it', x['@how'], { long: true }), from = field('Who it came from', x['@from']);
+  const fold = el('details', { open: !!(v || x['@how'] || x['@from']) }, el('summary', { textContent: 'How you got it' }), kind.wrap, day.wrap, year.wrap, own.wrap, how.wrap, from.wrap);
+  return { wrap: fold, how, from, date() {
+    const k = kind.input.value; if (!k) return '';
+    const t = parts[k].value; if (k === 'day' && parts.day.input.validity.badInput || k === 'year' && t && !isYear(t)) { fold.open = true; say(k === 'year' ? 'Please type the year as four numbers.' : 'Please finish the date, or choose Just the year.'); parts[k].input.focus(); return null; }
+    return t;
+  } };
+}
 function itemForm(i, start) {
   const opts = tree();
   if (!opts.length) { go('#/manage'); return say('Add a category first.'); }
@@ -184,16 +207,18 @@ function itemForm(i, start) {
   const draw = () => {
     for (const [f, x] of extra) typed[f] = x.value;
     const c = catOf(cat.input.value); label.textContent = wordFor(c);
-    const mine = fieldsFor(c); for (const k of Object.keys(i?.extra || {})) if (!mine.some(f => same(f, k))) mine.push(k);
+    const mine = fieldsFor(c); for (const k of Object.keys(i?.extra || {})) if (!hidden(k) && !mine.some(f => same(f, k))) mine.push(k);
     extra = mine.map(f => [f, field(f, typed[Object.keys(typed).find(k => same(k, f))])]); box.replaceChildren(...extra.map(x => x[1].wrap));
   };
   cat.input.onchange = draw; draw();
+  const got = gotPart(i?.extra || {});
   const price = field('Price', i?.price), desc = field('Description', i?.description, { long: true }), notes = field('Notes', i?.notes, { long: true }), url = field('Link', i?.link);
   const more = i ? null : el('button', { type: 'submit', value: 'more', textContent: 'Add and start another' });
   page(i ? i.id + '-edit' : 'add', i ? 'Edit ' + i.name : 'Add item', form(async e => {
     if (!name.value) { say('Please type a name.'); return name.input.focus(); }
-    if (url.value && !webLink(url.value)) { say('The link needs to start with https, colon, slash, slash.'); return url.input.focus(); }
+    const when = got.date(); if (when === null) return;
     for (const [f, x] of extra) typed[f] = x.value;
+    typed['@date'] = when; typed['@how'] = got.how.value; typed['@from'] = got.from.value;
     const id = i?.id || uid(), k = cat.input.value, keep = Object.fromEntries(Object.entries(typed).filter(([, v]) => v));
     if (!await change(s => {
       if (!catOf(k, s)) throw Error('That category was removed.');
@@ -204,7 +229,7 @@ function itemForm(i, start) {
     if (i) { go('#/i/' + id); say('Saved.'); }
     else if (e.submitter?.value === 'more') { itemForm(null, k); view.querySelector('input').focus(); say(name.value + ' added. Ready for the next one.'); }
     else { focusNext = 'l-' + id; go(catHash(k)); say(name.value + ' added.'); }
-  }, name.wrap, cat.wrap, el('label', { className: 'check' }, own, label), box, price.wrap, desc.wrap, notes.wrap, url.wrap,
+  }, name.wrap, cat.wrap, el('label', { className: 'check' }, own, label), box, got.wrap, price.wrap, desc.wrap, notes.wrap, url.wrap,
     row(sub(i ? 'Save' : 'Add item'), more, link('Cancel', i ? '#/i/' + i.id : catHash(start)))));
 }
 const last = {};
@@ -255,6 +280,7 @@ function manage(c) {
   const within = inside(c.id), name = field('Name', c.name), word = field('Checkbox label, such as Owned, Read or Watched', wordFor(c));
   const where = field('Keep inside', c.parent || '', { options: [['', 'Nothing, make it a main category'], ...tree(within)] }), sort = field('Order of items', c.sort || 'az', { options: [['az', 'A to Z'], ['new', 'Newest first']] });
   const own = c.fields || [], got = fieldsFor(catOf(c.parent)), nf = field('New field name'); nf.input.id = 'new-field'; nf.wrap.firstChild.htmlFor = 'new-field';
+  const names = line(c).map(x => x.name.toLowerCase()).reverse(), kind = field('Use the fields from a ready-made category', Object.keys(READY).find(k => names.includes(k.toLowerCase())) || Object.keys(READY)[0], { options: Object.keys(READY) });
   const each = (s, f) => s.items.forEach(i => { if (within.has(i.cat) && i.extra) f(i); });
   page(c.id + '-manage', 'Manage ' + c.name, backTo(c), within.size > 1 || state.items.some(i => i.cat === c.id) ? row(link('Bulk edit', '#/bulk/' + c.id)) : null,
     h2('Add a subcategory'), addCatForm(c.id, 'subcategory'),
@@ -264,11 +290,12 @@ function manage(c) {
       if (twinAt(state, to, name.value, c.id)) { focusNext = null; return say('There is already a category called ' + name.value + ' there. To combine them, use Bulk edit.'); }
       edit((x, s) => { if (to && inside(c.id, s).has(to)) throw Error('A category can\'t go inside itself.'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; if (to !== (x.parent || null)) moveCat(s, x.id, to); x.sort = sort.input.value; }, 'Saved.', 'save-set');
     }, name.wrap, where.wrap, word.wrap, sort.wrap, el('button', { type: 'submit', id: 'save-set', textContent: 'Save settings' })),
-    h2('Extra fields'), el('p', { textContent: (got.length ? `Already included from the category above: ${got.join(', ')}. ` : '') + 'Every item also has price, description, notes and link.' }),
+    h2('Extra fields'), el('p', { textContent: (got.length ? `Already included from the category above: ${got.join(', ')}. ` : '') + 'Every item also has how you got it, price, description, notes and link.' }),
     own.length ? ul(own.map(f => el('div', {}, el('strong', { textContent: f }), row(
       btn('Rename ' + f, () => { const v = norm(prompt('New name for ' + f, f)); if (!v || v === f) return; if (fieldsFor(c).some(y => y !== f && same(y, v))) return say(v + ' is already there.'); edit((x, s) => { x.fields[x.fields.indexOf(f)] = v; each(s, i => { if (f in i.extra) { i.extra[v] = i.extra[f]; delete i.extra[f]; touch(i); } }); }, 'Renamed to ' + v + '.', 'new-field'); }),
       btn('Delete ' + f, () => { if (confirm(`Delete the field ${f}, and what is typed in it on every item here?`)) edit((x, s) => { x.fields = x.fields.filter(y => y !== f); each(s, i => { if (f in i.extra) { delete i.extra[f]; touch(i); } }); }, f + ' deleted.', 'new-field'); }))))) : null,
-    form(() => { const v = nf.value; if (!v) return nf.input.focus(); if (fieldsFor(c).some(y => same(y, v))) return say(v + ' is already there.'); edit(x => { (x.fields ||= []).push(v); }, v + ' added.', 'new-field'); }, nf.wrap, el('button', { type: 'submit', textContent: 'Add field' })),
+    form(() => { const n = kind.input.value, add = READY[n].filter(f => !fieldsFor(c).some(y => same(y, f))); if (!add.length) return say('Nothing to add. Those fields are already here.'); edit(x => { (x.fields ||= []).push(...add); }, add.join(', ') + ' added.', 'new-field'); }, kind.wrap, el('button', { type: 'submit', textContent: 'Add its fields' })),
+    form(() => { const v = nf.value.replace(/^@+/, ''); if (!v) return nf.input.focus(); if (fieldsFor(c).some(y => same(y, v))) return say(v + ' is already there.'); edit(x => { (x.fields ||= []).push(v); }, v + ' added.', 'new-field'); }, nf.wrap, el('button', { type: 'submit', textContent: 'Add field' })),
     h2('Import, export or delete'), row(link('Import into ' + c.name, '#/import/' + c.id), btn('Export as a spreadsheet file', () => exportCsv(c)), btn('Delete ' + c.name, async () => {
       const n = state.items.filter(i => within.has(i.cat)).length, k = within.size - 1;
       if (!confirm(`Delete ${c.name}${k || n ? `, with ${k ? (k === 1 ? '1 subcategory' : k + ' subcategories') + ' and ' : ''}${plural(n, 'item')}` : ''}? This can't be undone.`)) return;
@@ -399,11 +426,11 @@ function download(name, text, type) {
 function backup() { download(`DisplayCase backup ${new Date().toLocaleDateString('en-CA')}.json`, JSON.stringify(state, null, 1), 'application/json'); say('Backup file saved.'); }
 function exportCsv(c) {
   const all = c ? inside(c.id) : null, items = state.items.filter(i => !all || all.has(i.cat)), f = [];
-  for (const i of items) for (const k of [...fieldsFor(catOf(i.cat)), ...Object.keys(i.extra || {})]) if (!f.some(y => same(y, k))) f.push(k);
+  for (const i of items) for (const k of [...fieldsFor(catOf(i.cat)), ...Object.keys(i.extra || {})]) if (!hidden(k) && !f.some(y => same(y, k))) f.push(k);
   const cell = v => /[",\r\n]/.test(v = String(v ?? '')) ? `"${v.replace(/"/g, '""')}"` : v;
   const get = (i, k) => i.extra?.[Object.keys(i.extra).find(y => same(y, k))];
-  const rows = [['Name', 'Category', 'Owned', ...f, 'Price', 'Description', 'Notes', 'Link']];
-  for (const [id, ] of tree()) for (const i of items.filter(x => x.cat === id).sort(az)) rows.push([i.name, line(catOf(id)).map(x => x.name).join('\\'), i.owned ? 'Yes' : 'No', ...f.map(k => get(i, k)), i.price, i.description, i.notes, i.link]);
+  const rows = [['Name', 'Category', 'Owned', ...f, ...GOT.map(g => g[1]), 'Price', 'Description', 'Notes', 'Link']];
+  for (const [id, ] of tree()) for (const i of items.filter(x => x.cat === id).sort(az)) rows.push([i.name, line(catOf(id)).map(x => x.name).join('\\'), i.owned ? 'Yes' : 'No', ...f.map(k => get(i, k)), ...GOT.map(g => i.extra?.[g[0]]), i.price, i.description, i.notes, i.link]);
   download((c ? c.name.replace(/[^\p{L}\p{N} _-]/gu, '') : APP) + '.csv', '\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv'); say('Spreadsheet file saved.');
 }
 function parseCsv(t) {
@@ -418,14 +445,14 @@ function parseCsv(t) {
   return rows.filter(x => x.some(norm));
 }
 const STD = ['name', 'category', 'owned', 'price', 'description', 'notes', 'link'];
-const ALIAS = { title: 'name', item: 'name', genre: 'category', url: 'link', have: 'owned', read: 'owned', watched: 'owned', summary: 'description' };
+const ALIAS = { title: 'name', item: 'name', url: 'link', have: 'owned', read: 'owned', watched: 'owned', summary: 'description', 'date acquired': '@date', 'date purchased': '@date', 'purchase date': '@date', 'gift from': '@from' };
 function fromCsv(t, assume) {
   const [head, ...rows] = parseCsv(t), used = new Set();
-  const map = (head || []).map(h => { const l = norm(h).toLowerCase(), k = STD.includes(l) ? l : ALIAS[l]; if (!k || used.has(k)) return null; used.add(k); return k; });
+  const map = (head || []).map(h => { const l = norm(h).toLowerCase(), k = STD.includes(l) ? l : ALIAS[l] || GOT.find(g => same(g[1], l))?.[0]; if (!k || used.has(k)) return null; used.add(k); return k; });
   if (!used.has('name')) throw Error('The first line needs a column called Name or Title.');
   return { fields: head.map(norm).filter((h, n) => h && !map[n] && rows.some(r => norm(r[n]))), items: rows.map(r => {
     const i = { owned: assume, extra: {} };
-    r.forEach((v, n) => { v = norm(v); if (map[n] === 'owned') i.owned = /^(yes|true|1|x|y|owned|read|watched)$/i.test(v); else if (map[n]) i[map[n]] = v; else if (v && norm(head[n])) i.extra[norm(head[n])] = v; });
+    r.forEach((v, n) => { v = norm(v); if (map[n] === 'owned') i.owned = /^(yes|true|1|x|y|owned|read|watched)$/i.test(v); else if (map[n]?.startsWith('@')) { if (v) i.extra[map[n]] = v; } else if (map[n]) i[map[n]] = v; else if (v && norm(head[n])) i.extra[norm(head[n])] = v; });
     return i;
   }).filter(i => i.name) };
 }
