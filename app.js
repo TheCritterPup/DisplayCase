@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.2', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.2.1', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -128,7 +128,8 @@ function welcome() {
     el('p', { textContent: 'Choose as many as you like. You can add your own, or change these, at any time.' }),
     form(() => done(boxes.filter(b => b[1].checked).map(b => b[0])),
       ul(boxes.map(([n, b]) => el('label', { className: 'check' }, b, n))),
-      row(sub('Start'), btn('Skip', () => done([])), link('Import a list or backup', '#/import'))));
+      row(sub('Start'), btn('Skip', () => done([])))),
+    h2('Already have a list?'), row(DROPBOX_KEY ? link('Sync with Dropbox', '#/sync') : null, link('Import a list or backup', '#/import')));
 }
 
 /* ---------- main pages ---------- */
