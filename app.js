@@ -1,6 +1,8 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.1', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.2', PAGE = 150;
+/* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
+const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
 const READY = {
   'Music': ['Artist', 'Format', 'Year'], 'Movies': ['Format', 'Year'], 'Books': ['Author', 'Series', 'Format'],
@@ -36,7 +38,7 @@ function step(fn) {
 }
 const chan = 'BroadcastChannel' in window ? new BroadcastChannel('displaycase') : null;
 async function change(fn) {
-  try { state = await step(fn); chan?.postMessage(1); return true; }
+  try { state = await step(fn); chan?.postMessage(1); soon(); return true; }
   catch (e) { say('That could not be saved. ' + (e?.message || '')); return false; }
 }
 const touch = x => { x.updated = Date.now(); return x; };
@@ -241,8 +243,8 @@ function manageHome() {
   page('manage', 'Manage DisplayCase', backTo(null),
     h2('Add a category'), addCatForm(null, 'category'), el('p', { textContent: 'To make several levels at once, put a backslash between them, like Statues\\Marvel\\Gallery.' }),
     left.length ? form(async () => { const n = pick.input.value; if (await change(s => { s.started = true; ensure(s, null, [n]); })) { focusNext = 'new-cat'; route(); say(n + ' added.'); } }, pick.wrap, el('button', { type: 'submit', textContent: 'Add ready-made category' })) : null,
-    h2('Your data'), el('p', { textContent: 'Everything is saved on this device only. To move it to another device, or keep it safe, save a backup file and import it there.' }),
-    row(btn('Save a backup file', backup), link('Import a list or backup', '#/import'), state.items.length ? btn('Export as a spreadsheet file', () => exportCsv(null)) : null),
+    h2('Your data'), el('p', { textContent: box?.refresh ? 'Everything is saved on this device and in your Dropbox.' : 'Everything is saved on this device only. To move it to another device, or keep it safe, ' + (DROPBOX_KEY ? 'sync with Dropbox, or ' : '') + 'save a backup file and import it there.' }),
+    row(DROPBOX_KEY ? link('Sync with Dropbox', '#/sync') : null, btn('Save a backup file', backup), link('Import a list or backup', '#/import'), state.items.length ? btn('Export as a spreadsheet file', () => exportCsv(null)) : null),
     el('p', { textContent: 'DisplayCase version ' + VERSION }));
 }
 function manage(c) {
@@ -314,21 +316,53 @@ function addList(s, to, list) {
   const c = catOf(to, s); for (const f of list.fields || []) if (!line(c, s).some(x => (x.fields || []).some(y => same(y, f)))) (c.fields ||= []).push(f);
   touch(c); list.items.forEach((i, n) => s.items.push(clean({ ...i, id: '', added: Date.now() + n, cat: ensure(s, to, split(norm(i.category))) })));
 }
-/* Joins a backup into what is here. The newer version of each thing wins, and removals carry over. */
+/* Same text for the same content, whatever order it was saved in. */
+const canon = x => JSON.stringify(x, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(y => [y, v[y]])) : v);
+const content = s => canon([[...s.cats].sort((a, b) => a.id < b.id ? -1 : 1), [...s.items].sort((a, b) => a.id < b.id ? -1 : 1), s.removed || {}]);
+/* Joins another copy into this one. The newer version of each thing wins and removals carry over.
+   Every device must reach the same answer from the same two copies, so ties are settled by content, not by which side is "ours". */
 function merge(s, from) {
   s.started = true;
   for (const [id, t] of Object.entries(from.removed || {})) s.removed[id] = Math.max(s.removed[id] || 0, +t || 0);
-  const join = (mine, theirs) => { for (const n of theirs) { const at = mine.findIndex(x => x.id === n.id); if (at < 0) mine.push(n); else if (n.updated > (mine[at].updated || 0)) mine[at] = n; } };
-  const swap = {}; // the same category made separately on two devices becomes one
-  const cats = from.cats.filter(c => c && norm(c.id) && norm(c.name)).map(c => ({ id: norm(c.id), name: norm(c.name), parent: c.parent ? norm(c.parent) : null, fields: (c.fields || []).map(norm).filter(Boolean), word: norm(c.word), sort: c.sort === 'new' ? 'new' : 'az', updated: +c.updated || 0 }));
-  const go = p => { for (const c of cats.filter(x => x.parent === p)) { const par = p ? swap[p] || p : null; if (!catOf(c.id, s)) { const twin = s.cats.find(x => (x.parent || null) === par && same(x.name, c.name) && !cats.some(y => y.id === x.id)); if (twin) { swap[c.id] = twin.id; for (const f of c.fields) if (!(twin.fields ||= []).some(y => same(y, f))) twin.fields.push(f); } } go(c.id); } };
-  go(null);
-  join(s.cats, cats.filter(c => !swap[c.id]).map(c => ({ ...c, parent: swap[c.parent] || c.parent })));
-  join(s.items, from.items.filter(i => i && norm(i.name)).map(i => clean({ ...i, cat: swap[i.cat] || i.cat })));
+  const join = (mine, theirs) => {
+    const at = new Map(mine.map((x, n) => [x.id, n]));
+    for (const n of theirs) {
+      if (!at.has(n.id)) { at.set(n.id, mine.length); mine.push(n); continue; }
+      const o = mine[at.get(n.id)], d = n.updated - (o.updated || 0);
+      if (d > 0 || d === 0 && canon(n) > canon(o)) mine[at.get(n.id)] = n;
+    }
+  };
+  const cleanCat = c => ({ id: norm(c.id), name: norm(c.name), parent: c.parent ? norm(c.parent) : null, fields: (c.fields || []).map(norm).filter(Boolean), word: norm(c.word), sort: c.sort === 'new' ? 'new' : 'az', updated: +c.updated || 0 });
+  s.cats = s.cats.map(cleanCat); s.items = s.items.map(clean);
+  join(s.cats, from.cats.filter(c => c && norm(c.id) && norm(c.name)).map(cleanCat));
+  join(s.items, from.items.filter(i => i && norm(i.name)).map(clean));
   const alive = x => !(s.removed[x.id] && s.removed[x.id] >= (x.updated || 0));
   s.cats = s.cats.filter(alive); s.items = s.items.filter(alive);
-  for (const c of s.cats) { if (c.parent && !catOf(c.parent, s)) c.parent = null; const seen = new Set([c.id]); for (let p = catOf(c.parent, s); p; p = catOf(p.parent, s)) { if (seen.has(p.id)) { c.parent = null; break; } seen.add(p.id); } }
-  const lost = s.items.filter(i => !catOf(i.cat, s)); if (lost.length) { const id = ensure(s, null, ['Unsorted'], []); lost.forEach(i => { i.cat = id; }); }
+  const ids = new Map(s.cats.map(c => [c.id, c]));
+  for (const c of [...s.cats].sort((a, b) => a.id < b.id ? -1 : 1)) {
+    if (c.parent && !ids.has(c.parent)) c.parent = null;
+    const seen = new Set([c.id]); for (let p = ids.get(c.parent); p; p = ids.get(p.parent)) { if (seen.has(p.id)) { c.parent = null; break; } seen.add(p.id); }
+  }
+  const twins = () => { // the same category made separately on two devices becomes one
+    const swap = {}, walk = p => {
+      const by = new Map();
+      for (const c of s.cats.filter(x => x.parent === p)) { const k = c.name.toLowerCase(); by.has(k) ? by.get(k).push(c) : by.set(k, [c]); }
+      for (const g of by.values()) {
+        g.sort((a, b) => a.id < b.id ? -1 : 1); const keep = g[0];
+        for (const o of g.slice(1)) {
+          for (const x of s.cats) if (x.parent === o.id) x.parent = keep.id;
+          swap[o.id] = keep.id; let grew = false;
+          for (const f of o.fields) if (!keep.fields.some(y => same(y, f))) { keep.fields.push(f); grew = true; }
+          if (grew) keep.updated = Math.max(keep.updated, o.updated) + 1;
+        }
+        s.cats = s.cats.filter(x => !swap[x.id]); walk(keep.id);
+      }
+    };
+    walk(null); for (const i of s.items) i.cat = swap[i.cat] || i.cat;
+  };
+  twins();
+  const have = new Set(s.cats.map(c => c.id)), lost = s.items.filter(i => !have.has(i.cat));
+  if (lost.length) { const id = ensure(s, null, ['Unsorted'], []); lost.forEach(i => { i.cat = id; }); }
 }
 /* Backups from the first version, which had collections with one level of categories. */
 function upgrade(o) {
@@ -361,6 +395,108 @@ function importPage(c) {
   }, el('div', { className: 'f' }, el('label', { htmlFor: 'file', textContent: 'File' }), file), to.wrap, el('label', { className: 'check' }, own, 'If a spreadsheet has no Owned column, mark everything as owned'), row(sub('Import'), link('Cancel', catHash(c?.id)))));
 }
 
+/* ---------- Dropbox: one file in the app's own folder, joined with the copy on this device ---------- */
+const kv = (k, v) => new Promise((ok, no) => { const tx = db.transaction('kv', v === undefined ? 'readonly' : 'readwrite'), s = tx.objectStore('kv'), g = v === undefined ? s.get(k) : s.put(v, k); tx.oncomplete = () => ok(g.result); tx.onerror = tx.onabort = () => no(tx.error); });
+let box = null, timer, syncing = null, again = false; // box: { refresh, access, until, last, problem }
+const saveBox = async v => { box = v; await kv('dropbox', v); };
+const b64 = u => btoa(String.fromCharCode(...u)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function askDropbox(back) {
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(48))), check = b64(crypto.getRandomValues(new Uint8Array(12)));
+  await kv('login', { verifier, check });
+  const q = new URLSearchParams({ client_id: DROPBOX_KEY, response_type: 'code', token_access_type: 'offline', code_challenge_method: 'S256', code_challenge: b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))) });
+  if (back) { q.set('redirect_uri', SITE); q.set('state', check); }
+  return 'https://www.dropbox.com/oauth2/authorize?' + q;
+}
+class Gone extends Error {}
+async function token(args) {
+  const r = await fetch('https://api.dropboxapi.com/oauth2/token', { method: 'POST', body: new URLSearchParams({ client_id: DROPBOX_KEY, ...args }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw r.status === 400 || r.status === 401 ? new Gone(j.error_description || 'Dropbox did not accept that.') : Error('Dropbox is not answering.');
+  return j;
+}
+async function finishLogin(code, back) {
+  const { verifier } = await kv('login') || {}; if (!verifier) throw Error('Please start connecting again.');
+  const j = await token({ grant_type: 'authorization_code', code, code_verifier: verifier, ...(back ? { redirect_uri: SITE } : {}) });
+  await kv('login', null); await saveBox({ refresh: j.refresh_token, access: j.access_token, until: Date.now() + (j.expires_in - 120) * 1000 });
+}
+async function call(url, arg, body) {
+  for (let n = 0; ; n++) {
+    if (!box?.refresh) throw new Gone('Dropbox is not connected.');
+    if (n || !(box.until > Date.now())) { const j = await token({ grant_type: 'refresh_token', refresh_token: box.refresh }); await saveBox({ ...box, access: j.access_token, until: Date.now() + (j.expires_in - 120) * 1000 }); }
+    const h = { Authorization: 'Bearer ' + box.access, 'Dropbox-API-Arg': JSON.stringify(arg) }; if (body !== undefined) h['Content-Type'] = 'application/octet-stream';
+    const r = await fetch(url, { method: 'POST', headers: h, body, cache: 'no-store' });
+    if (r.status === 401 && !n) continue;
+    if (r.ok || r.status === 409) return r;
+    if (r.status === 429) throw Error('Dropbox is busy. It will try again shortly.');
+    throw Error(r.status === 401 || r.status === 400 ? 'Dropbox refused. The app may be missing a permission.' : 'Dropbox is not answering.');
+  }
+}
+async function syncOnce() {
+  for (let n = 0; n < 5; n++) {
+    const r = await call('https://content.dropboxapi.com/2/files/download', { path: FILE }); let theirs = null, mode = 'add';
+    if (r.ok) {
+      const rev = JSON.parse(r.headers.get('dropbox-api-result')).rev; theirs = JSON.parse(await r.text());
+      if (theirs?.app !== 'displaycase' || !Array.isArray(theirs.cats) || !Array.isArray(theirs.items)) throw Error('The DisplayCase file in Dropbox is damaged, so it was left alone.');
+      mode = { '.tag': 'update', update: rev };
+    } else if (!/not_found/.test(await r.text())) throw Error('The DisplayCase file in Dropbox could not be opened.');
+    const before = content(state); state = await step(s => { if (theirs) merge(s, theirs); });
+    if (content(state) !== before) { chan?.postMessage(1); refresh(); }
+    if (theirs && content(theirs) === content(state)) return;
+    const { started, ...rest } = state;
+    const u = await call('https://content.dropboxapi.com/2/files/upload', { path: FILE, mode, autorename: false, mute: true }, new Blob([JSON.stringify(rest)]));
+    if (u.ok) return;
+    if (!/conflict/.test(await u.text())) throw Error('Dropbox could not save the file. It may be full.');
+  }
+  throw Error('Another device kept changing the list. It will try again shortly.');
+}
+function sync() {
+  if (!box?.refresh || !DROPBOX_KEY) return Promise.resolve(false);
+  if (syncing) { again = true; return syncing; }
+  clearTimeout(timer);
+  const job = async () => {
+    try { do { again = false; await syncOnce(); } while (again); await saveBox({ ...box, last: Date.now(), problem: '' }); return true; }
+    catch (e) {
+      if (e instanceof Gone && box) { await saveBox({ problem: 'Dropbox needs to be connected again.' }); say('Dropbox needs to be connected again. Your list is safe on this device.'); }
+      else if (box) await saveBox({ ...box, problem: e instanceof TypeError ? 'Dropbox could not be reached. Changes are saved here and will sync later.' : e.message });
+      return false;
+    }
+  };
+  syncing = (navigator.locks ? navigator.locks.request('displaycase-sync', job) : job()).finally(() => { syncing = null; });
+  return syncing;
+}
+function soon() { if (!box?.refresh) return; if (syncing) again = true; clearTimeout(timer); timer = setTimeout(sync, 2500); }
+/* Shows changes from elsewhere without moving the person, and never while they are typing. */
+const busyPage = () => /#\/(add|import|manage|search|sync|i\/.*\/edit|c\/.*\/manage)/.test(location.hash);
+function refresh() {
+  if (busyPage()) return;
+  const f = document.activeElement, y = scrollY; focusNext = f?.id || null; const kept = came; came = null;
+  const same = !f?.id && f && view.contains(f) ? [f.tagName, f.textContent || f.labels?.[0]?.textContent] : null;
+  route(); came ??= kept;
+  if (same) [...view.querySelectorAll(same[0])].find(x => (x.textContent || x.labels?.[0]?.textContent) === same[1])?.focus({ preventScroll: true });
+  scrollTo(0, y);
+}
+function syncPage() {
+  const on = !!box?.refresh, when = box?.last ? new Date(box.last).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
+  const code = field('Code from Dropbox');
+  page('sync', 'Sync with Dropbox', link('Back to Manage', '#/manage', 'btn back'),
+    box?.problem ? el('p', { textContent: box.problem }) : null,
+    ...(on ? [
+      el('p', { textContent: when ? `Connected. Last synced ${when}.` : 'Connected.' }),
+      el('p', { textContent: 'Your list syncs when you open DisplayCase and after each change. It is also kept on this device, so it works offline.' }),
+      row(btn('Sync now', async () => { say('Syncing.'); const ok = await sync(); syncPage(); say(ok ? 'Synced.' : box?.problem || 'That did not work.'); }, true),
+        btn('Disconnect Dropbox', async () => {
+          if (!confirm('Disconnect Dropbox? Your list stays on this device, and the copy in Dropbox stays there too.')) return;
+          const t = box.access; clearTimeout(timer); await saveBox(null); fetch('https://api.dropboxapi.com/2/auth/token/revoke', { method: 'POST', headers: { Authorization: 'Bearer ' + t } }).catch(() => {}); syncPage(); say('Dropbox disconnected.');
+        }))
+    ] : [
+      el('p', { textContent: 'Connect your own Dropbox to keep the same list on all your devices. DisplayCase can only see its own folder there.' }),
+      row(btn('Connect Dropbox', async () => { location.href = await askDropbox(true); }, true)),
+      h2('If connecting doesn\'t bring you back here'), el('p', { textContent: 'Get a code from Dropbox instead, copy it, come back to this page and paste it in.' }),
+      row(btn('Get a code', async () => { const w = open('', '_blank'); const u = await askDropbox(false); if (w) { w.opener = null; w.location = u; } else location.href = u; })),
+      form(async () => { if (!code.value) return code.input.focus(); try { await finishLogin(code.value, false); say('Connected. Syncing.'); const ok = await sync(); syncPage(); say(ok ? 'Connected and synced.' : box?.problem); } catch (e) { say('That code did not work. ' + e.message); } }, code.wrap, el('button', { type: 'submit', textContent: 'Connect with this code' }))
+    ]));
+}
+
 /* ---------- moving between pages ---------- */
 function route() {
   const [, a, id, act] = location.hash.split('/'), c = catOf(id), i = itemOf(id);
@@ -370,15 +506,27 @@ function route() {
   if (a === 'add') return itemForm(null, c?.id);
   if (a === 'search') return search(c);
   if (a === 'manage') return manageHome();
+  if (a === 'sync' && DROPBOX_KEY) return syncPage();
   if (a === 'import') return importPage(c);
   home();
 }
 (async () => {
-  try { db = await openDb(); state = await step(); }
+  try { db = await openDb(); state = await step(); box = await kv('dropbox') || null; }
   catch (e) { return page('home', APP, el('p', { textContent: 'This browser is not letting DisplayCase save anything, so it can\'t run. Private browsing can cause this.' })); }
   addEventListener('hashchange', route);
-  if (chan) chan.onmessage = async () => { state = await step(); if (!document.hasFocus() && !/#\/(add|import|manage|search|i\/.*edit|c\/.*manage)/.test(location.hash)) route(); };
-  route();
+  if (chan) chan.onmessage = async () => { state = await step(); box = await kv('dropbox') || null; if (!document.hasFocus()) refresh(); };
+  const back = new URLSearchParams(location.search);
+  if (back.has('code') || back.has('error')) {
+    history.replaceState(null, '', location.pathname + '#/sync');
+    try {
+      if (back.has('error')) throw Error('Dropbox was not connected.');
+      if (back.get('state') !== (await kv('login'))?.check) throw Error('Please try connecting again.');
+      await finishLogin(back.get('code'), true); say('Dropbox connected. Syncing.'); route(); const ok = await sync(); route(); say(ok ? 'Dropbox connected and synced.' : box?.problem);
+    } catch (e) { route(); say('Dropbox was not connected. ' + (e.message === 'Dropbox was not connected.' ? '' : e.message)); }
+  } else { route(); sync(); }
+  addEventListener('online', () => sync());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' || box?.refresh && timer) sync(); });
+  setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 300000);
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
