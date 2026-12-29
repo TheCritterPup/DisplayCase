@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.7', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.8', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -18,7 +18,13 @@ const az = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, se
 /* Anything can be typed as a link. It becomes clickable when it looks like a web address. */
 const webAddress = s => { s = norm(s); return /^https?:\/\/\S+$/i.test(s) ? s : /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(s) ? 'https://' + s : null; };
 /* How an item was obtained. Kept with the extra fields under fixed names, so older copies of the app pass them along untouched. */
-const GOT = [['@date', 'Date obtained'], ['@how', 'Where or how you got it'], ['@from', 'Who it came from']];
+const GOT = [['@date', 'Date obtained'], ['@how', 'Where or how you got it'], ['@from', 'Who it came from'], ['@gone', 'What happened to it']];
+/* Why something is no longer here. Kept as plain words under @gone, and only counts while the item is not marked owned. */
+const WENT = ['Given away', 'Sold', 'Traded', 'Lost', 'No longer have it'];
+const goneOf = i => i.owned ? '' : norm(i.extra?.['@gone']);
+const setHave = (i, v, why) => { i.owned = v; const x = { ...(i.extra || {}) }; delete x['@gone']; if (!v && why) x['@gone'] = why; i.extra = x; };
+const shows = (i, v) => v === 'all' || v === 'own' && !!i.owned || v === 'gone' && !!goneOf(i) || v === 'not' && !i.owned && !goneOf(i);
+const wentOptions = (now, none) => [...(none ? [['', none]] : []), ...WENT, ...(now && !WENT.includes(now) ? [now] : [])];
 const hidden = k => k.startsWith('@');
 /* A date is a day (2026-12-28), a year (2015), or whatever someone typed. */
 const isDay = v => /^\d{4}-\d\d-\d\d$/.test(v || ''), isYear = v => /^\d{4}$/.test(v || '');
@@ -68,7 +74,7 @@ function line(c, s = state) { const a = []; for (let n = 0; c && n < 50; n++) { 
 const path = (c, s) => line(c, s).map(x => x.name).join(', ');
 function inside(id, s = state) { const all = new Set([id]); for (let grew = true; grew;) { grew = false; for (const c of s.cats) if (!all.has(c.id) && all.has(c.parent)) { all.add(c.id); grew = true; } } return all; }
 const wordFor = c => [...line(c)].reverse().find(x => x.word)?.word || 'Owned';
-const status = i => { const w = wordFor(catOf(i.cat)).toLowerCase(); return i.owned ? w : 'not ' + w; };
+const status = i => { const w = wordFor(catOf(i.cat)).toLowerCase(); return i.owned ? w : goneOf(i).toLowerCase() || 'not ' + w; };
 const fieldsFor = c => { const a = []; for (const x of line(c)) for (const f of x.fields || []) if (!a.some(y => same(y, f))) a.push(f); return a; };
 /* Finds or makes nested categories, so "DC\McFarlane" makes DC with McFarlane inside it. */
 function ensure(s, parent, names, fields) {
@@ -140,7 +146,7 @@ function catLink(c) {
 const itemLink = i => link(`${i.name}, ${status(i)}`, '#/i/' + i.id, 'big', 'l-' + i.id);
 async function setOwned(id, box) {
   const v = box.checked;
-  if (!await change(s => { const x = itemOf(id, s); if (!x) throw Error('That item was removed.'); x.owned = v; touch(x); })) box.checked = !v;
+  if (!await change(s => { const x = itemOf(id, s); if (!x) throw Error('That item was removed.'); setHave(x, v); touch(x); })) box.checked = !v;
 }
 
 /* ---------- first launch ---------- */
@@ -167,17 +173,17 @@ const catHead = () => h2('Categories'), catList = top => top.length ? ul(top.map
 /* The Show and Sort by boxes on the first page. Only the list under them is redrawn, so focus stays in the box. The choice lasts until the app is closed. */
 let showing = 'cats', order = 'cat';
 function browse(top) {
-  const show = field('Show', showing, { options: [['cats', 'Categories'], ['own', 'Owned'], ['not', 'Not owned'], ['all', 'Everything']] });
+  const show = field('Show', showing, { options: [['cats', 'Categories'], ['own', 'Owned'], ['not', 'Not owned'], ['gone', 'Used to have'], ['all', 'Everything']] });
   const sort = field('Sort by', order, { options: [['cat', 'Category'], ['az', 'Name'], ['new', 'Newest first']] });
   const list = el('div'); show.input.id = 'show'; sort.input.id = 'order';
   for (const f of [show, sort]) f.wrap.querySelector('label').htmlFor = f.input.id;
   const draw = () => {
     sort.wrap.hidden = showing === 'cats';
     if (showing === 'cats') return list.replaceChildren(catHead(), catList(top)), '';
-    const found = state.items.filter(i => showing === 'all' || !!i.owned === (showing === 'own')).sort(order === 'new' ? (a, b) => (b.added || 0) - (a.added || 0) : az);
-    const title = `${{ own: 'Owned', not: 'Not owned', all: 'Everything' }[showing]}, ${plural(found.length, 'item')}`;
+    const found = state.items.filter(i => shows(i, showing)).sort(order === 'new' ? (a, b) => (b.added || 0) - (a.added || 0) : az);
+    const title = `${{ own: 'Owned', not: 'Not owned', gone: 'Used to have', all: 'Everything' }[showing]}, ${plural(found.length, 'item')}`;
     // Owned and Not owned already say it once at the top, so it isn't repeated on every item.
-    const make = i => link([i.name, showing === 'all' ? status(i) : '', order === 'cat' ? '' : path(catOf(i.cat))].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
+    const make = i => link([i.name, showing === 'all' || showing === 'gone' ? status(i) : '', order === 'cat' ? '' : path(catOf(i.cat))].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
     const parts = order !== 'cat' ? [paged(found, make, el('div'))] : tree().map(([id, name]) => [name, found.filter(i => i.cat === id)]).filter(g => g[1].length).flatMap(([name, g]) => [el('h3', { textContent: name }), paged(g, make, el('div'))]);
     list.replaceChildren(h2(title), ...(found.length ? parts : [el('p', { textContent: 'Nothing to show here.' })]));
     return title + '.';
@@ -205,12 +211,13 @@ function category(c) {
 }
 function item(i) {
   const c = catOf(i.cat), w = wordFor(c), own = el('input', { type: 'checkbox', checked: !!i.owned }), d = el('dl');
-  own.onchange = () => setOwned(i.id, own);
+  own.onchange = async () => { await setOwned(i.id, own); if (own.checked && went) went.forEach(x => x.remove()); };
   const put = (k, v) => { if (v) d.append(el('dt', { textContent: k }), el('dd', {}, v)); };
   put('Category', path(c));
   const names = fieldsFor(c);
   for (const f of [...names, ...Object.keys(i.extra || {}).filter(k => !hidden(k) && !names.some(n => same(n, k)))]) put(f, i.extra?.[Object.keys(i.extra).find(k => same(k, f))]);
-  for (const [k, l] of GOT) put(l, k === '@date' ? dateText(i.extra?.[k]) : i.extra?.[k]);
+  for (const [k, l] of GOT) if (k !== '@gone') put(l, k === '@date' ? dateText(i.extra?.[k]) : i.extra?.[k]);
+  let went = null; if (goneOf(i)) { put('What happened to it', goneOf(i)); went = [...d.children].slice(-2); }
   put('Price', i.price); put('Description', i.description); put('Notes', i.notes);
   const web = webAddress(i.link); if (!web) put('Link', i.link); else put('Link', el('a', { href: web, target: '_blank', rel: 'noopener', textContent: 'Take a look at ' + i.name }));
   const files = filesOf(i), media = el('div');
@@ -360,6 +367,8 @@ function itemForm(i, start) {
     extra = mine.map(f => [f, field(f, typed[Object.keys(typed).find(k => same(k, f))])]); box.replaceChildren(...extra.map(x => x[1].wrap));
   };
   cat.input.onchange = draw; draw();
+  const went = field('If you no longer have it', i ? goneOf(i) : '', { options: wentOptions(i ? goneOf(i) : '', 'Doesn\'t apply') });
+  own.onchange = () => { if (own.checked) went.input.value = ''; }; went.input.onchange = () => { if (went.value) own.checked = false; };
   const got = gotPart(i?.extra || {}), files = filePart(filesOf(i));
   const price = field('Price', i?.price), desc = field('Description', i?.description, { long: true }), notes = field('Notes', i?.notes, { long: true }), url = field('Link', i?.link);
   const more = i ? null : el('button', { type: 'submit', value: 'more', textContent: 'Add and start another' });
@@ -368,7 +377,7 @@ function itemForm(i, start) {
     if (!files.ready()) return;
     const when = got.date(); if (when === null) return;
     for (const [f, x] of extra) typed[f] = x.value;
-    typed['@date'] = when; typed['@how'] = got.how.value; typed['@from'] = got.from.value; typed['@files'] = files.text;
+    typed['@date'] = when; typed['@how'] = got.how.value; typed['@from'] = got.from.value; typed['@files'] = files.text; typed['@gone'] = own.checked ? '' : went.value;
     const id = i?.id || uid(), k = cat.input.value, keep = Object.fromEntries(Object.entries(typed).filter(([, v]) => v));
     if (!await change(s => {
       if (!catOf(k, s)) throw Error('That category was removed.');
@@ -379,7 +388,7 @@ function itemForm(i, start) {
     if (i) { go('#/i/' + id); say('Saved.'); }
     else if (e.submitter?.value === 'more') { itemForm(null, k); view.querySelector('input').focus(); say(name.value + ' added. Ready for the next one.'); }
     else { focusNext = 'l-' + id; go(catHash(k)); say(name.value + ' added.'); }
-  }, name.wrap, cat.wrap, el('label', { className: 'check' }, own, label), box, got.wrap, files.wrap, price.wrap, desc.wrap, notes.wrap, url.wrap,
+  }, name.wrap, cat.wrap, el('label', { className: 'check' }, own, label), went.wrap, box, got.wrap, files.wrap, price.wrap, desc.wrap, notes.wrap, url.wrap,
     row(sub(i ? 'Save' : 'Add item'), more, link('Cancel', i ? '#/i/' + i.id : catHash(start)))));
   files.draw();
 }
@@ -389,7 +398,7 @@ function search(c) {
   const q = field('Search for', F.q, { type: 'search' }), out = el('div');
   const draw = tell => {
     const words = F.q.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = state.items.filter(i => (!scope || scope.has(i.cat)) && (F.show === 'all' || (F.show === 'yes') === !!i.owned)
+    const hits = state.items.filter(i => (!scope || scope.has(i.cat)) && shows(i, F.show)
       && (!words.length || (t => words.every(x => t.includes(x)))([i.name, path(catOf(i.cat)), i.description, i.notes, ...Object.entries(i.extra || {}).filter(x => x[0] !== '@files').map(x => x[1]), ...filesOf(i).map(f => f.text)].join(' ').toLowerCase())));
     const parts = []; let left = PAGE * 2;
     for (const [id, p] of tree()) {
@@ -401,7 +410,7 @@ function search(c) {
     out.replaceChildren(...parts); if (tell) say(plural(hits.length, 'item') + ' found.');
   };
   let t; q.input.oninput = () => { clearTimeout(t); t = setTimeout(() => { F.q = q.value; draw(true); }, 500); };
-  const show = el('fieldset', {}, el('legend', { textContent: 'Show' }), el('div', { className: 'opts' }, ...[['all', 'Everything'], ['no', 'Not ' + w.toLowerCase()], ['yes', w]].map(([v, n]) =>
+  const show = el('fieldset', {}, el('legend', { textContent: 'Show' }), el('div', { className: 'opts' }, ...[['all', 'Everything'], ['not', 'Not ' + w.toLowerCase()], ['own', w], ['gone', 'Used to have']].map(([v, n]) =>
     el('label', {}, el('input', { type: 'radio', name: 'show', checked: F.show === v, onchange: () => { F.show = v; draw(true); } }), n))));
   draw();
   page('search', c ? 'Search ' + c.name : 'Search', backTo(c), q.wrap, show, out);
@@ -505,10 +514,11 @@ function bulk(c) {
   const all = c ? inside(c.id) : null, cats = tree().filter(([id]) => !c || all.has(id) && id !== c.id).map(([id, p]) => [id, c ? line(catOf(id)).slice(line(c).length).map(x => x.name).join(', ') : p]);
   const items = c ? state.items.filter(i => i.cat === c.id).sort(az) : [], pickC = new Set(), pickI = new Set();
   const count = el('p', { textContent: 'Nothing selected.' });
-  const act = field('Action', 'move', { options: [['move', 'Move'], ['copy', 'Copy'], ['merge', 'Merge categories'], ['delete', 'Delete'], ['own', 'Mark as owned'], ['not', 'Mark as not owned']] });
+  const act = field('Action', 'move', { options: [['move', 'Move'], ['copy', 'Copy'], ['merge', 'Merge categories'], ['delete', 'Delete'], ['own', 'Mark as owned'], ['not', 'Mark as not owned'], ['gone', 'Mark as no longer here']] });
+  const why = field('What happened to it', WENT[0], { options: WENT });
   const to = field('Move or copy to', '', { options: [['', 'Main categories'], ...tree()] }), root = field('Category to keep', '', { options: [] });
   const shape = () => {
-    const a = act.input.value; to.wrap.hidden = a !== 'move' && a !== 'copy'; root.wrap.hidden = a !== 'merge';
+    const a = act.input.value; to.wrap.hidden = a !== 'move' && a !== 'copy'; root.wrap.hidden = a !== 'merge'; why.wrap.hidden = a !== 'gone';
     const n = countOf(pickC.size, pickI.size); count.textContent = n ? n + ' selected.' : 'Nothing selected.';
     const was = root.input.value; root.input.replaceChildren(...cats.filter(([id]) => pickC.has(id)).map(([id, p]) => el('option', { value: id, textContent: p }))); if (pickC.has(was)) root.input.value = was;
   };
@@ -544,9 +554,9 @@ function bulk(c) {
       ask = `Delete ${countOf(gone.size, k)}? This includes everything inside the categories you selected.`; done = `Deleted ${countOf(gone.size, k)}.`;
       job = s => { const g = new Set(C.flatMap(id => catOf(id, s) ? [...inside(id, s)] : [])), t = Date.now(), dead = i => g.has(i.cat) || pickI.has(i.id); for (const id of g) s.removed[id] = t; for (const i of s.items) if (dead(i)) s.removed[i.id] = t; s.items = s.items.filter(i => !dead(i)); s.cats = s.cats.filter(x => !g.has(x.id)); };
     } else {
-      const g = new Set(C.flatMap(id => [...inside(id)])), v = a === 'own', hit = i => g.has(i.cat) || pickI.has(i.id), k = plural(state.items.filter(hit).length, 'item'), w = v ? 'owned' : 'not owned';
+      const g = new Set(C.flatMap(id => [...inside(id)])), v = a === 'own', hit = i => g.has(i.cat) || pickI.has(i.id), k = plural(state.items.filter(hit).length, 'item'), reason = a === 'gone' ? why.value : '', w = v ? 'owned' : reason ? reason.toLowerCase() : 'not owned';
       ask = `Mark ${k} as ${w}?` + (C.length ? ' This includes everything inside the categories you selected.' : ''); done = `Marked ${k} as ${w}.`;
-      job = s => { for (const i of s.items) if (hit(i) && !!i.owned !== v) { i.owned = v; touch(i); } };
+      job = s => { for (const i of s.items) if (hit(i) && (!!i.owned !== v || goneOf(i) !== reason)) { setHave(i, v, reason); touch(i); } };
     }
     if (!confirm(ask)) return;
     const before = JSON.parse(JSON.stringify(state));
@@ -556,7 +566,7 @@ function bulk(c) {
   page('bulk', c ? 'Bulk edit ' + c.name : 'Bulk edit categories', back,
     undo && undo.at === changes ? el('div', {}, el('p', { textContent: undo.text }), row(btn('Undo', takeBack))) : null,
     ...(cats.length ? part(c ? 'Subcategories' : 'Categories', cats, pickC) : []), ...(items.length ? part('Items', items.map(i => [i.id, `${i.name}, ${status(i)}`]), pickI) : []),
-    cats.length || items.length ? el('section', {}, h2('With what you selected'), count, act.wrap, to.wrap, root.wrap, row(btn('Apply', apply, true))) : el('p', { textContent: 'There is nothing here to edit.' }));
+    cats.length || items.length ? el('section', {}, h2('With what you selected'), count, act.wrap, to.wrap, root.wrap, why.wrap, row(btn('Apply', apply, true))) : el('p', { textContent: 'There is nothing here to edit.' }));
 }
 async function takeBack() {
   const u = undo; if (!u || u.at !== changes) return say('That can no longer be undone.');
