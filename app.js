@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.4', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.5', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -133,12 +133,12 @@ async function setOwned(id, box) {
 function welcome() {
   const boxes = Object.keys(READY).map(n => [n, el('input', { type: 'checkbox' })]);
   const done = async names => { if (await change(s => { s.started = true; for (const n of names) ensure(s, null, [n]); })) { route(); if (names.length) say(plural(names.length, 'category').replace('categorys', 'categories') + ' added.'); } };
-  page('home', 'What do you collect?',
-    el('p', { textContent: 'Choose as many as you like. You can add your own, or change these, at any time.' }),
+  page('home', 'Ahh, shiny and empty. So... what\'s going in here?',
+    el('p', { textContent: 'Choose as many as you like. I tried to cover as many bases as I could, but some I\'ve never even heard of might have slipped through the cracks. You can add your own or remove ones you won\'t use at any time.' }),
     form(() => done(boxes.filter(b => b[1].checked).map(b => b[0])),
       ul(boxes.map(([n, b]) => el('label', { className: 'check' }, b, n))),
       row(sub('Start'), btn('Skip', () => done([])))),
-    h2('Already have a list?'), row(DROPBOX_KEY ? link('Sync with Dropbox', '#/sync') : null, link('Import a list or backup', '#/import')));
+    h2('Moving your stuff here? I do that a lot too.'), row(DROPBOX_KEY ? link('Sync with Dropbox', '#/sync') : null, link('Import a list or backup', '#/import')));
 }
 
 /* ---------- main pages ---------- */
@@ -147,7 +147,7 @@ function home() {
   const top = kids(null);
   page('home', APP,
     row(top.length ? link('Add item', '#/add') : null, state.items.length ? link('Search', '#/search') : null, link('Manage', '#/manage')),
-    h2('Categories'), top.length ? ul(top.map(catLink)) : el('p', { textContent: 'None yet. Choose Manage to add one.' }));
+    h2('Categories'), top.length ? ul(top.map(catLink)) : el('p', { textContent: 'No categories yet. You can add them from manage.' }));
 }
 let checking = null;
 function category(c) {
@@ -162,8 +162,8 @@ function category(c) {
     p ? el('p', { className: 'path', textContent: 'In ' + path(p) }) : null,
     row(link('Add item', '#/add/' + c.id), link('Search', '#/search/' + c.id), link('Manage', `#/c/${c.id}/manage`)),
     below.length ? h2('Subcategories') : null, below.length ? ul(below.map(catLink)) : null,
-    items.length || !below.length ? h2('Items') : null, many, on ? el('p', { textContent: `Checked means ${word.toLowerCase()}.` }) : null,
-    items.length ? list : below.length ? null : el('p', { textContent: 'Nothing here yet.' }));
+    items.length || !below.length ? h2('Items') : null, many, on ? el('p', { textContent: 'If you\'ve checked it, you have it.' }) : null,
+    items.length ? list : below.length ? null : el('p', { textContent: 'Nothing yet. Lots of space!' }));
 }
 function item(i) {
   const c = catOf(i.cat), w = wordFor(c), own = el('input', { type: 'checkbox', checked: !!i.owned }), d = el('dl');
@@ -174,7 +174,7 @@ function item(i) {
   for (const f of [...names, ...Object.keys(i.extra || {}).filter(k => !hidden(k) && !names.some(n => same(n, k)))]) put(f, i.extra?.[Object.keys(i.extra).find(k => same(k, f))]);
   for (const [k, l] of GOT) put(l, k === '@date' ? dateText(i.extra?.[k]) : i.extra?.[k]);
   put('Price', i.price); put('Description', i.description); put('Notes', i.notes);
-  const web = webAddress(i.link); if (!web) put('Link', i.link); else put('Link', el('a', { href: web, target: '_blank', rel: 'noopener', textContent: 'Open the page for ' + i.name }));
+  const web = webAddress(i.link); if (!web) put('Link', i.link); else put('Link', el('a', { href: web, target: '_blank', rel: 'noopener', textContent: 'Take a look at ' + i.name }));
   page(i.id, i.name, backTo(c), el('label', { className: 'check' }, own, w), d,
     row(link('Edit', `#/i/${i.id}/edit`), btn('Remove', async () => {
       if (!confirm(`Remove ${i.name}?`)) return;
@@ -199,7 +199,7 @@ function gotPart(x) {
 }
 function itemForm(i, start) {
   const opts = tree();
-  if (!opts.length) { go('#/manage'); return say('Add a category first.'); }
+  if (!opts.length) { go('#/manage'); return say('You need a category to put this in.'); }
   const typed = { ...(i?.extra || {}) };
   const name = field('Name', i?.name), cat = field('Category', i?.cat || start || (catOf(lastCat) ? lastCat : opts[0][0]), { options: opts });
   const label = el('span'), own = el('input', { type: 'checkbox', checked: !!i?.owned }), box = el('div');
@@ -215,7 +215,7 @@ function itemForm(i, start) {
   const price = field('Price', i?.price), desc = field('Description', i?.description, { long: true }), notes = field('Notes', i?.notes, { long: true }), url = field('Link', i?.link);
   const more = i ? null : el('button', { type: 'submit', value: 'more', textContent: 'Add and start another' });
   page(i ? i.id + '-edit' : 'add', i ? 'Edit ' + i.name : 'Add item', form(async e => {
-    if (!name.value) { say('Please type a name.'); return name.input.focus(); }
+    if (!name.value) { say('You gotta name it first!'); return name.input.focus(); }
     const when = got.date(); if (when === null) return;
     for (const [f, x] of extra) typed[f] = x.value;
     typed['@date'] = when; typed['@how'] = got.how.value; typed['@from'] = got.from.value;
@@ -246,7 +246,7 @@ function search(c) {
       parts.push(h2(p), ul(g.slice(0, left).map(itemLink))); left -= g.length;
     }
     if (!hits.length) parts.push(el('p', { textContent: 'Nothing found.' }));
-    if (left < 0) parts.push(el('p', { textContent: `Showing the first ${PAGE * 2} of ${hits.length}. Search for something more specific to narrow it down.` }));
+    if (left < 0) parts.push(el('p', { textContent: `Showing the first ${PAGE * 2} of ${hits.length}.` }));
     out.replaceChildren(...parts); if (tell) say(plural(hits.length, 'item') + ' found.');
   };
   let t; q.input.oninput = () => { clearTimeout(t); t = setTimeout(() => { F.q = q.value; draw(true); }, 500); };
@@ -268,10 +268,10 @@ const addCatForm = (parent, word) => {
 function manageHome() {
   const left = Object.keys(READY).filter(n => !kids(null).some(c => same(c.name, n)));
   const pick = field('Ready-made category', left[0], { options: left });
-  page('manage', 'Manage DisplayCase', backTo(null), state.cats.length ? row(link('Bulk edit', '#/bulk')) : null,
-    h2('Add a category'), addCatForm(null, 'category'), el('p', { textContent: 'To make several levels at once, put a backslash between them, like Statues\\Marvel\\Gallery.' }),
+  page('manage', 'Organizing the case', backTo(null), state.cats.length ? row(link('Bulk edit', '#/bulk')) : null,
+    h2('Add a category'), addCatForm(null, 'category'), el('p', { textContent: 'To make several levels at once, put a backslash between them, like Statues\\Marvel\\Diamond Select\\Premier Collection. (Fun fact, my first statue line, begun with Classic Iron Man.)' }),
     left.length ? form(async () => { const n = pick.input.value; if (await change(s => { s.started = true; ensure(s, null, [n]); })) { focusNext = 'new-cat'; route(); say(n + ' added.'); } }, pick.wrap, el('button', { type: 'submit', textContent: 'Add ready-made category' })) : null,
-    h2('Your data'), el('p', { textContent: box?.refresh ? 'Everything is saved on this device and in your Dropbox.' : 'Everything is saved on this device only. To move it to another device, or keep it safe, ' + (DROPBOX_KEY ? 'sync with Dropbox, or ' : '') + 'save a backup file and import it there.' }),
+    h2('Your data'), el('p', { textContent: box?.refresh ? 'You\'re now set. Everything is here or in Dropbox.' : 'Everything is local. If you want cross-platform usage, you can sync with Dropbox, or export a backup file.' }),
     row(DROPBOX_KEY ? link('Sync with Dropbox', '#/sync') : null, btn('Save a backup file', backup), link('Import a list or backup', '#/import'), state.items.length ? btn('Export as a spreadsheet file', () => exportCsv(null)) : null),
     el('p', { textContent: 'DisplayCase version ' + VERSION }));
 }
@@ -287,10 +287,10 @@ function manage(c) {
     h2('Settings'), form(() => {
       if (!name.value || !word.value) return say('The name and checkbox label can\'t be blank.');
       const to = where.input.value || null;
-      if (twinAt(state, to, name.value, c.id)) { focusNext = null; return say('There is already a category called ' + name.value + ' there. To combine them, use Bulk edit.'); }
-      edit((x, s) => { if (to && inside(c.id, s).has(to)) throw Error('A category can\'t go inside itself.'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; if (to !== (x.parent || null)) moveCat(s, x.id, to); x.sort = sort.input.value; }, 'Saved.', 'save-set');
+      if (twinAt(state, to, name.value, c.id)) { focusNext = null; return say(name.value + ' is already here. To combine them, use Bulk edit.'); }
+      edit((x, s) => { if (to && inside(c.id, s).has(to)) throw Error('You can\'t put a category inside itself. Have portable holes and bags of holding taught you nothing?'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; if (to !== (x.parent || null)) moveCat(s, x.id, to); x.sort = sort.input.value; }, 'Saved.', 'save-set');
     }, name.wrap, where.wrap, word.wrap, sort.wrap, el('button', { type: 'submit', id: 'save-set', textContent: 'Save settings' })),
-    h2('Extra fields'), el('p', { textContent: (got.length ? `Already included from the category above: ${got.join(', ')}. ` : '') + 'Every item also has how you got it, price, description, notes and link.' }),
+    h2('Extra fields'), el('p', { textContent: (got.length ? `The category above has you covered. The following fields already exist: ${got.join(', ')}. ` : '') + 'Every item has further fields for it\'s price, description, and a link to find it if you don\'t already have one.' }),
     own.length ? ul(own.map(f => el('div', {}, el('strong', { textContent: f }), row(
       btn('Rename ' + f, () => { const v = norm(prompt('New name for ' + f, f)); if (!v || v === f) return; if (fieldsFor(c).some(y => y !== f && same(y, v))) return say(v + ' is already there.'); edit((x, s) => { x.fields[x.fields.indexOf(f)] = v; each(s, i => { if (f in i.extra) { i.extra[v] = i.extra[f]; delete i.extra[f]; touch(i); } }); }, 'Renamed to ' + v + '.', 'new-field'); }),
       btn('Delete ' + f, () => { if (confirm(`Delete the field ${f}, and what is typed in it on every item here?`)) edit((x, s) => { x.fields = x.fields.filter(y => y !== f); each(s, i => { if (f in i.extra) { delete i.extra[f]; touch(i); } }); }, f + ' deleted.', 'new-field'); }))))) : null,
@@ -374,7 +374,7 @@ function bulk(c) {
     const T = tops(state, C); let ask = '', done = '', job;
     if (a === 'move' || a === 'copy') {
       if (I.length && !dest) { say('Items need to go in a category. Choose one under Move or copy to.'); return to.input.focus(); }
-      if (a === 'move' && T.some(id => under(state, dest, id))) { say("A category can't go inside itself."); return to.input.focus(); }
+      if (a === 'move' && T.some(id => under(state, dest, id))) { say('You can\'t put a category inside itself. Have portable holes and bags of holding taught you nothing?'); return to.input.focus(); }
     }
     if (a === 'move') {
       const clash = T.filter(id => (catOf(id).parent || null) !== dest && (twinAt(state, dest, catOf(id).name, id) || T.some(o => o < id && same(catOf(o).name, catOf(id).name)))).map(id => catOf(id).name);
@@ -449,7 +449,7 @@ const ALIAS = { title: 'name', item: 'name', url: 'link', have: 'owned', read: '
 function fromCsv(t, assume) {
   const [head, ...rows] = parseCsv(t), used = new Set();
   const map = (head || []).map(h => { const l = norm(h).toLowerCase(), k = STD.includes(l) ? l : ALIAS[l] || GOT.find(g => same(g[1], l))?.[0]; if (!k || used.has(k)) return null; used.add(k); return k; });
-  if (!used.has('name')) throw Error('The first line needs a column called Name or Title.');
+  if (!used.has('name')) throw Error('The first line needs a name or title column.');
   return { fields: head.map(norm).filter((h, n) => h && !map[n] && rows.some(r => norm(r[n]))), items: rows.map(r => {
     const i = { owned: assume, extra: {} };
     r.forEach((v, n) => { v = norm(v); if (map[n] === 'owned') i.owned = /^(yes|true|1|x|y|owned|read|watched)$/i.test(v); else if (map[n]?.startsWith('@')) { if (v) i.extra[map[n]] = v; } else if (map[n]) i[map[n]] = v; else if (v && norm(head[n])) i.extra[norm(head[n])] = v; });
@@ -523,7 +523,7 @@ function upgrade(o) {
 function importPage(c) {
   const file = el('input', { type: 'file', id: 'file', accept: '.json,.csv,application/json,text/csv' }), own = el('input', { type: 'checkbox' });
   const to = field('Put a list into', c?.id || '', { options: [['', 'A new category named after the file'], ...tree()] });
-  page('import', 'Import', backTo(c), el('p', { textContent: 'Choose a DisplayCase backup, or a CSV spreadsheet file with a Name or Title column. Other columns become extra fields, and a Category column becomes subcategories.' }), form(async () => {
+  page('import', 'Import', backTo(c), el('p', { textContent: 'You can import a DisplayCase backup file here, or you can import a CSV file. Extra columns are for the needed fields, and a category column will be read as such.' }), form(async () => {
     const x = file.files[0]; if (!x) { say('Choose a file first.'); return file.focus(); }
     try {
       const t = await x.text(), name = x.name.replace(/\.\w+$/, ''); let list, whole;
@@ -533,16 +533,17 @@ function importPage(c) {
         if (j?.app === 'displaycase' && Array.isArray(j.cats) && Array.isArray(j.items)) whole = j;
         else if (j?.app === 'my-collections' && Array.isArray(j.collections) && j.collections.every(k => Array.isArray(k?.items))) whole = upgrade(j);
         else if (Array.isArray(j?.items)) list = { items: j.items.filter(i => i && norm(i.name)) };
-        else throw Error('It is not a DisplayCase backup.');
+        else throw Error('It\'s not a DisplayCase backup.');
       }
       let id = to.input.value;
       if (await change(s => { if (whole) return merge(s, whole); s.started = true; id ||= ensure(s, null, [name]); addList(s, id, list); })) { go(whole ? '#/' : catHash(id)); say(whole ? 'Backup imported.' : plural(list.items.length, 'item') + ' imported.'); }
-    } catch (e) { say('That file could not be imported. ' + (e instanceof SyntaxError ? 'It is not a readable list.' : e.message)); }
+    } catch (e) { say('There\'s something wrong with that file. ' + (e instanceof SyntaxError ? 'DisplayCase can\'t read the list.' : e.message)); }
   }, el('div', { className: 'f' }, el('label', { htmlFor: 'file', textContent: 'File' }), file), to.wrap, el('label', { className: 'check' }, own, 'If a spreadsheet has no Owned column, mark everything as owned'), row(sub('Import'), link('Cancel', catHash(c?.id)))));
 }
 
 /* ---------- Dropbox: one file in the app's own folder, joined with the copy on this device ---------- */
 const kv = (k, v) => new Promise((ok, no) => { const tx = db.transaction('kv', v === undefined ? 'readonly' : 'readwrite'), s = tx.objectStore('kv'), g = v === undefined ? s.get(k) : s.put(v, k); tx.oncomplete = () => ok(g.result); tx.onerror = tx.onabort = () => no(tx.error); });
+const NOT_IN = 'Dropbox couldn\'t connect';
 let box = null, timer, syncing = null, again = false; // box: { refresh, access, until, last, problem }
 const saveBox = async v => { box = v; await kv('dropbox', v); };
 const b64 = u => btoa(String.fromCharCode(...u)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -557,24 +558,24 @@ class Gone extends Error {}
 async function token(args) {
   const r = await fetch('https://api.dropboxapi.com/oauth2/token', { method: 'POST', body: new URLSearchParams({ client_id: DROPBOX_KEY, ...args }) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw r.status === 400 || r.status === 401 ? new Gone(j.error_description || 'Dropbox did not accept that.') : Error('Dropbox is not answering.');
+  if (!r.ok) throw r.status === 400 || r.status === 401 ? new Gone(j.error_description || 'Dropbox didn\'t take it.') : Error('Dropbox\'s lines are busy.');
   return j;
 }
 async function finishLogin(code, back) {
-  const { verifier } = await kv('login') || {}; if (!verifier) throw Error('Please start connecting again.');
+  const { verifier } = await kv('login') || {}; if (!verifier) throw Error('You\'ll have to start over. Please start connecting again.');
   const j = await token({ grant_type: 'authorization_code', code, code_verifier: verifier, ...(back ? { redirect_uri: SITE } : {}) });
   await kv('login', null); await saveBox({ refresh: j.refresh_token, access: j.access_token, until: Date.now() + (j.expires_in - 120) * 1000 });
 }
 async function call(url, arg, body) {
   for (let n = 0; ; n++) {
-    if (!box?.refresh) throw new Gone('Dropbox is not connected.');
+    if (!box?.refresh) throw new Gone('Dropbox still isn\'t connected.');
     if (n || !(box.until > Date.now())) { const j = await token({ grant_type: 'refresh_token', refresh_token: box.refresh }); await saveBox({ ...box, access: j.access_token, until: Date.now() + (j.expires_in - 120) * 1000 }); }
     const h = { Authorization: 'Bearer ' + box.access, 'Dropbox-API-Arg': JSON.stringify(arg) }; if (body !== undefined) h['Content-Type'] = 'application/octet-stream';
     const r = await fetch(url, { method: 'POST', headers: h, body, cache: 'no-store' });
     if (r.status === 401 && !n) continue;
     if (r.ok || r.status === 409) return r;
-    if (r.status === 429) throw Error('Dropbox is busy. It will try again shortly.');
-    throw Error(r.status === 401 || r.status === 400 ? 'Dropbox refused. The app may be missing a permission.' : 'Dropbox is not answering.');
+    if (r.status === 429) throw Error('Dropbox will try again shortly.');
+    throw Error(r.status === 401 || r.status === 400 ? 'Dropbox said no. There may be a missing permission.' : 'Dropbox\'s lines are busy.');
   }
 }
 async function syncOnce() {
@@ -582,18 +583,18 @@ async function syncOnce() {
     const r = await call('https://content.dropboxapi.com/2/files/download', { path: FILE }); let theirs = null, mode = 'add';
     if (r.ok) {
       const rev = JSON.parse(r.headers.get('dropbox-api-result')).rev; theirs = JSON.parse(await r.text());
-      if (theirs?.app !== 'displaycase' || !Array.isArray(theirs.cats) || !Array.isArray(theirs.items)) throw Error('The DisplayCase file in Dropbox is damaged, so it was left alone.');
+      if (theirs?.app !== 'displaycase' || !Array.isArray(theirs.cats) || !Array.isArray(theirs.items)) throw Error('DisplayCase ignored the file in Dropbox as it is damaged.');
       mode = { '.tag': 'update', update: rev };
-    } else if (!/not_found/.test(await r.text())) throw Error('The DisplayCase file in Dropbox could not be opened.');
+    } else if (!/not_found/.test(await r.text())) throw Error('The DisplayCase file in your Dropbox couldn\'t be opened.');
     const before = content(state); state = await step(s => { if (theirs) merge(s, theirs); });
     if (content(state) !== before) { chan?.postMessage(1); refresh(); }
     if (theirs && content(theirs) === content(state)) return;
     const { started, ...rest } = state;
     const u = await call('https://content.dropboxapi.com/2/files/upload', { path: FILE, mode, autorename: false, mute: true }, new Blob([JSON.stringify(rest)]));
     if (u.ok) return;
-    if (!/conflict/.test(await u.text())) throw Error('Dropbox could not save the file. It may be full.');
+    if (!/conflict/.test(await u.text())) throw Error('There was a problem saving the file. Is your Dropbox too full?');
   }
-  throw Error('Another device kept changing the list. It will try again shortly.');
+  throw Error('Too many simultaneous edits on another device. We\'ll keep waiting.');
 }
 function sync() {
   if (!box?.refresh || !DROPBOX_KEY) return Promise.resolve(false);
@@ -602,8 +603,8 @@ function sync() {
   const job = async () => {
     try { do { again = false; await syncOnce(); } while (again); await saveBox({ ...box, last: Date.now(), problem: '' }); return true; }
     catch (e) {
-      if (e instanceof Gone && box) { await saveBox({ problem: 'Dropbox needs to be connected again.' }); say('Dropbox needs to be connected again. Your list is safe on this device.'); }
-      else if (box) await saveBox({ ...box, problem: e instanceof TypeError ? 'Dropbox could not be reached. Changes are saved here and will sync later.' : e.message });
+      if (e instanceof Gone && box) { await saveBox({ problem: 'You\'ll have to reconnect.' }); say('You\'ll have to reconnect. Your list is still safe here.'); }
+      else if (box) await saveBox({ ...box, problem: e instanceof TypeError ? 'There was an issue reaching Dropbox. Your list is still safe here and will sync once Dropbox picks up.' : e.message });
       return false;
     }
   };
@@ -623,23 +624,23 @@ function refresh() {
 }
 function syncPage() {
   const on = !!box?.refresh, when = box?.last ? new Date(box.last).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
-  const code = field('Code from Dropbox');
+  const code = field('Drop Box for the Dropbox code.');
   page('sync', 'Sync with Dropbox', link('Back to Manage', '#/manage', 'btn back'),
     box?.problem ? el('p', { textContent: box.problem }) : null,
     ...(on ? [
       el('p', { textContent: when ? `Connected. Last synced ${when}.` : 'Connected.' }),
-      el('p', { textContent: 'Your list syncs when you open DisplayCase and after each change. It is also kept on this device, so it works offline.' }),
-      row(btn('Sync now', async () => { say('Syncing.'); const ok = await sync(); syncPage(); say(ok ? 'Synced.' : box?.problem || 'That did not work.'); }, true),
+      el('p', { textContent: 'Dropbox will sync each time you open DisplayCase and each time you make a change within it. If you don\'t have access to the Internet, you can still make collection edits on this device, but any other devices also connected to the Dropbox won\'t see those changes.' }),
+      row(btn('Sync now', async () => { say('Syncing.'); const ok = await sync(); syncPage(); say(ok ? 'Synced.' : box?.problem || 'Something\'s gone wrong.'); }, true),
         btn('Disconnect Dropbox', async () => {
-          if (!confirm('Disconnect Dropbox? Your list stays on this device, and the copy in Dropbox stays there too.')) return;
+          if (!confirm('Disconnect? Nothing will be deleted except the connection.')) return;
           const t = box.access; clearTimeout(timer); await saveBox(null); fetch('https://api.dropboxapi.com/2/auth/token/revoke', { method: 'POST', headers: { Authorization: 'Bearer ' + t } }).catch(() => {}); syncPage(); say('Dropbox disconnected.');
         }))
     ] : [
-      el('p', { textContent: 'Connect your own Dropbox to keep the same list on all your devices. DisplayCase can only see its own folder there.' }),
+      el('p', { textContent: 'You can use DropBox to keep track across your various platforms. DisPlayCase only cares about itself, so it can only see it\'s own folder.' }),
       row(btn('Connect Dropbox', async () => { location.href = await askDropbox(true); }, true)),
-      h2('If connecting doesn\'t bring you back here'), el('p', { textContent: 'Get a code from Dropbox instead, copy it, come back to this page and paste it in.' }),
+      h2('If Dropbox doesn\'t redirect you to this page,'), el('p', { textContent: 'Dropbox might give you a code. Bring it back here and paste it into the box below. Or... should I say... drop it in the box...' }),
       row(btn('Get a code', async () => { const w = open('', '_blank'); const u = await askDropbox(false); if (w) { w.opener = null; w.location = u; } else location.href = u; })),
-      form(async () => { if (!code.value) return code.input.focus(); try { await finishLogin(code.value, false); say('Connected. Syncing.'); const ok = await sync(); syncPage(); say(ok ? 'Connected and synced.' : box?.problem); } catch (e) { say('That code did not work. ' + e.message); } }, code.wrap, el('button', { type: 'submit', textContent: 'Connect with this code' }))
+      form(async () => { if (!code.value) return code.input.focus(); try { await finishLogin(code.value, false); say('Connected. Syncing.'); const ok = await sync(); syncPage(); say(ok ? 'Connected and synced.' : box?.problem); } catch (e) { say('That\'s the wrong code, or it didn\'t work. ' + e.message); } }, code.wrap, el('button', { type: 'submit', textContent: 'Connect with this code' }))
     ]));
 }
 
@@ -666,10 +667,10 @@ function route() {
   if (back.has('code') || back.has('error')) {
     history.replaceState(null, '', location.pathname + '#/sync');
     try {
-      if (back.has('error')) throw Error('Dropbox was not connected.');
-      if (back.get('state') !== (await kv('login'))?.check) throw Error('Please try connecting again.');
+      if (back.has('error')) throw Error(NOT_IN);
+      if (back.get('state') !== (await kv('login'))?.check) throw Error('Try, try connecting again.');
       await finishLogin(back.get('code'), true); say('Dropbox connected. Syncing.'); route(); const ok = await sync(); route(); say(ok ? 'Dropbox connected and synced.' : box?.problem);
-    } catch (e) { route(); say('Dropbox was not connected. ' + (e.message === 'Dropbox was not connected.' ? '' : e.message)); }
+    } catch (e) { route(); say(e.message === NOT_IN ? NOT_IN : 'Dropbox couldn\'t connect. ' + e.message); }
   } else { route(); sync(); }
   addEventListener('online', () => sync());
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' || box?.refresh && timer) sync(); });
