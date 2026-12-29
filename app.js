@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.6.4', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.7', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -161,7 +161,30 @@ function home() {
   const top = kids(null);
   page('home', APP,
     row(addBtn(), state.items.length ? link('Search', '#/search') : null, link('Manage', '#/manage')),
-    h2('Categories'), top.length ? ul(top.map(catLink)) : el('p', { textContent: 'No categories yet. You can add them from manage.' }));
+    ...(state.items.length ? browse(top) : [catHead(), catList(top)]));
+}
+const catHead = () => h2('Categories'), catList = top => top.length ? ul(top.map(catLink)) : el('p', { textContent: 'No categories yet. You can add them from manage.' });
+/* The Show and Sort by boxes on the first page. Only the list under them is redrawn, so focus stays in the box. The choice lasts until the app is closed. */
+let showing = 'cats', order = 'cat';
+function browse(top) {
+  const show = field('Show', showing, { options: [['cats', 'Categories'], ['own', 'Owned'], ['not', 'Not owned'], ['all', 'Everything']] });
+  const sort = field('Sort by', order, { options: [['cat', 'Category'], ['az', 'Name'], ['new', 'Newest first']] });
+  const list = el('div'); show.input.id = 'show'; sort.input.id = 'order';
+  for (const f of [show, sort]) f.wrap.querySelector('label').htmlFor = f.input.id;
+  const draw = () => {
+    sort.wrap.hidden = showing === 'cats';
+    if (showing === 'cats') return list.replaceChildren(catHead(), catList(top)), '';
+    const found = state.items.filter(i => showing === 'all' || !!i.owned === (showing === 'own')).sort(order === 'new' ? (a, b) => (b.added || 0) - (a.added || 0) : az);
+    const title = `${{ own: 'Owned', not: 'Not owned', all: 'Everything' }[showing]}, ${plural(found.length, 'item')}`;
+    // Owned and Not owned already say it once at the top, so it isn't repeated on every item.
+    const make = i => link([i.name, showing === 'all' ? status(i) : '', order === 'cat' ? '' : path(catOf(i.cat))].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
+    const parts = order !== 'cat' ? [paged(found, make, el('div'))] : tree().map(([id, name]) => [name, found.filter(i => i.cat === id)]).filter(g => g[1].length).flatMap(([name, g]) => [el('h3', { textContent: name }), paged(g, make, el('div'))]);
+    list.replaceChildren(h2(title), ...(found.length ? parts : [el('p', { textContent: 'Nothing to show here.' })]));
+    return title + '.';
+  };
+  show.input.onchange = () => { showing = show.input.value; say(draw()); };
+  sort.input.onchange = () => { order = sort.input.value; say(draw()); };
+  draw(); return [show.wrap, sort.wrap, list];
 }
 let checking = null;
 function category(c) {

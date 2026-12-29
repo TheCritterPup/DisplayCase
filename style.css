@@ -5,6 +5,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:1.0625rem/1.55 system-u
 main{max-width:860px;margin:0 auto;padding:max(16px,env(safe-area-inset-top)) 16px 110px}
 h1{font-size:clamp(1.7rem,5vw,2.4rem);line-height:1.15;margin:12px 0;overflow-wrap:anywhere}
 h2{font-size:1.4rem;margin:30px 0 8px;overflow-wrap:anywhere}
+h3{font-size:1.15rem;margin:22px 0 6px;overflow-wrap:anywhere}
 h1:focus{outline:none}
 a{color:var(--act);overflow-wrap:anywhere}
 button,.btn,input,select,textarea{font:inherit;color:inherit}
