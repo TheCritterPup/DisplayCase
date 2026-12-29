@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '1.8', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '1.9', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -8,8 +8,10 @@ const READY = {
   'Music': ['Artist', 'Genre', 'Format', 'Year'], 'Movies': ['Genre', 'Format', 'Year'], 'Books': ['Author', 'Series', 'Genre', 'Format'],
   'Video games': ['Platform', 'Genre', 'Publisher'], 'Board games': ['Genre', 'Publisher', 'Players'], 'Card games': ['Genre', 'Publisher', 'Set'], 'Tabletop games': ['System', 'Genre', 'Publisher'],
   'Clothing': ['Brand', 'Size'], 'Coins': ['Country', 'Year', 'Condition'], 'Stamps': ['Country', 'Year', 'Face value', 'Condition'],
-  'Action figures': ['Maker', 'Line', 'Size', 'Accessories'], 'Statues': ['Maker', 'Line', 'Size', 'Material', 'Switch-outs'], 'Miscellaneous collectibles': ['Maker', 'Year']
+  'Action figures': ['Maker', 'Line', 'Size', 'Accessories'], 'Statues': ['Maker', 'Line', 'Size', 'Material', 'Switch-outs'], 'Miscellaneous collectibles': ['Maker', 'Year'], 'On the way': []
 };
+/* Ready-made categories that are only ever extra ones. */
+const EXTRA = ['On the way'];
 const $ = i => document.getElementById(i), view = $('view');
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 const norm = s => String(s ?? '').trim();
@@ -75,13 +77,34 @@ const path = (c, s) => line(c, s).map(x => x.name).join(', ');
 function inside(id, s = state) { const all = new Set([id]); for (let grew = true; grew;) { grew = false; for (const c of s.cats) if (!all.has(c.id) && all.has(c.parent)) { all.add(c.id); grew = true; } } return all; }
 const wordFor = c => [...line(c)].reverse().find(x => x.word)?.word || 'Owned';
 const status = i => { const w = wordFor(catOf(i.cat)).toLowerCase(); return i.owned ? w : goneOf(i).toLowerCase() || 'not ' + w; };
+/* Where an item is. Every item has one main category (cat). Any others are kept as text in extra['@also'], a list of category ids,
+   so older copies of the app pass them along untouched. A category marked "second" is only used as an extra one. */
+const alsoIds = i => { const v = i?.extra?.['@also']; if (!v) return []; try { const a = JSON.parse(v); return Array.isArray(a) ? a.filter(x => typeof x === 'string') : []; } catch { return []; } };
+const setAlso = (i, ids) => { const a = [...new Set(ids)].filter(x => x && x !== i.cat), x = { ...(i.extra || {}) }; delete x['@also']; if (a.length) x['@also'] = JSON.stringify(a); i.extra = x; };
+const placesOf = (i, s = state) => [...new Set([i.cat, ...alsoIds(i)])].filter(id => catOf(id, s));
+const isIn = (i, set) => set.has(i.cat) || alsoIds(i).some(id => set.has(id));
+const secondOnly = (c, s = state) => !!c && line(c, s).some(x => x.second);
+const extraNames = (i, here) => placesOf(i).filter(id => id !== i.cat && id !== here && secondOnly(catOf(id))).map(id => catOf(id).name).join(', ');
+/* Takes items out of some places. An item whose main category goes gets another one. False means it has nowhere left to be. */
+function rehome(i, s, gone) {
+  const left = [i.cat, ...alsoIds(i)].filter(id => !gone.has(id) && catOf(id, s)); if (!left.length) return false;
+  if (gone.has(i.cat)) i.cat = left.find(id => !secondOnly(catOf(id, s), s)) || ensure(s, null, ['Unsorted'], []);
+  setAlso(i, left); return true;
+}
+/* Deletes categories. Items stay if they are also somewhere else. */
+function dropCats(s, set, dead = () => false) {
+  const t = Date.now(); for (const id of set) s.removed[id] = t; s.cats = s.cats.filter(x => !set.has(x.id));
+  s.items = s.items.filter(i => { if (!dead(i)) { if (!isIn(i, set)) return true; if (rehome(i, s, set)) { touch(i); return true; } } s.removed[i.id] = t; return false; });
+}
+const onlyIn = (i, set) => placesOf(i).every(id => set.has(id));
+const fieldsAt = ids => { const a = []; for (const id of ids) for (const f of fieldsFor(catOf(id))) if (!a.some(y => same(y, f))) a.push(f); return a; };
 const fieldsFor = c => { const a = []; for (const x of line(c)) for (const f of x.fields || []) if (!a.some(y => same(y, f))) a.push(f); return a; };
 /* Finds or makes nested categories, so "DC\McFarlane" makes DC with McFarlane inside it. */
 function ensure(s, parent, names, fields) {
   let at = parent || null;
   for (const n of names) {
     let c = s.cats.find(x => (x.parent || null) === at && same(x.name, n));
-    if (!c) { c = touch({ id: uid(), name: n, parent: at, fields: at ? [] : [...(fields || READY[Object.keys(READY).find(k => same(k, n))] || [])] }); s.cats.push(c); }
+    if (!c) { c = touch({ id: uid(), name: n, parent: at, fields: at ? [] : [...(fields || READY[Object.keys(READY).find(k => same(k, n))] || [])] }); if (!at && EXTRA.some(k => same(k, n))) c.second = true; s.cats.push(c); }
     at = c.id;
   }
   return at;
@@ -140,10 +163,10 @@ function paged(all, make, box) {
   draw(); return box;
 }
 function catLink(c) {
-  const all = inside(c.id), n = state.items.filter(i => all.has(i.cat));
+  const all = inside(c.id), n = state.items.filter(i => isIn(i, all));
   return link(`${c.name}, ${plural(n.length, 'item')}`, '#/c/' + c.id, 'big', 'l-' + c.id);
 }
-const itemLink = i => link(`${i.name}, ${status(i)}`, '#/i/' + i.id, 'big', 'l-' + i.id);
+const itemLink = (i, here) => link([i.name, status(i), extraNames(i, here)].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
 async function setOwned(id, box) {
   const v = box.checked;
   if (!await change(s => { const x = itemOf(id, s); if (!x) throw Error('That item was removed.'); setHave(x, v); touch(x); })) box.checked = !v;
@@ -183,7 +206,7 @@ function browse(top) {
     const found = state.items.filter(i => shows(i, showing)).sort(order === 'new' ? (a, b) => (b.added || 0) - (a.added || 0) : az);
     const title = `${{ own: 'Owned', not: 'Not owned', gone: 'Used to have', all: 'Everything' }[showing]}, ${plural(found.length, 'item')}`;
     // Owned and Not owned already say it once at the top, so it isn't repeated on every item.
-    const make = i => link([i.name, showing === 'all' || showing === 'gone' ? status(i) : '', order === 'cat' ? '' : path(catOf(i.cat))].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
+    const make = i => link([i.name, showing === 'all' || showing === 'gone' ? status(i) : '', order === 'cat' ? '' : path(catOf(i.cat)), extraNames(i)].filter(Boolean).join(', '), '#/i/' + i.id, 'big', 'l-' + i.id);
     const parts = order !== 'cat' ? [paged(found, make, el('div'))] : tree().map(([id, name]) => [name, found.filter(i => i.cat === id)]).filter(g => g[1].length).flatMap(([name, g]) => [el('h3', { textContent: name }), paged(g, make, el('div'))]);
     list.replaceChildren(h2(title), ...(found.length ? parts : [el('p', { textContent: 'Nothing to show here.' })]));
     return title + '.';
@@ -194,13 +217,13 @@ function browse(top) {
 }
 let checking = null;
 function category(c) {
-  const p = catOf(c.parent), below = kids(c.id), items = state.items.filter(i => i.cat === c.id).sort(az);
+  const p = catOf(c.parent), below = kids(c.id), items = state.items.filter(i => placesOf(i).includes(c.id)).sort(az);
   if (c.sort === 'new') items.sort((a, b) => (b.added || 0) - (a.added || 0));
   if (checking !== c.id) checking = null;
   const word = wordFor(c), on = checking === c.id;
   const list = el('div'), many = items.length ? btn(on ? 'Done checking off' : 'Check off items', () => { checking = on ? null : c.id; focusNext = 'many'; route(); }) : null;
   if (many) many.id = 'many';
-  if (items.length) paged(items, on ? i => { const b = el('input', { type: 'checkbox', checked: !!i.owned }); b.onchange = () => setOwned(i.id, b); return el('label', { className: 'check' }, b, i.name); } : itemLink, list);
+  if (items.length) paged(items, on ? i => { const b = el('input', { type: 'checkbox', checked: !!i.owned }); b.onchange = () => setOwned(i.id, b); return el('label', { className: 'check' }, b, i.name); } : i => itemLink(i, c.id), list);
   page(c.id, c.name, backTo(p),
     p ? el('p', { className: 'path', textContent: 'In ' + path(p) }) : null,
     row(addBtn(c), link('Search', '#/search/' + c.id), link('Manage', `#/c/${c.id}/manage`)),
@@ -209,23 +232,28 @@ function category(c) {
     items.length ? list : below.length ? null : el('p', { textContent: 'Nothing yet. Lots of space!' }),
     items.length ? row(addBtn(c)) : null);
 }
+let via = null; // which category an item was opened from, so Back and Remove return there
 function item(i) {
+  const places = placesOf(i); if (places.includes(came)) via = [i.id, came]; else if (came === 'home' || came === 'search') via = null;
+  const from = catOf(via?.[0] === i.id && places.includes(via[1]) ? via[1] : i.cat);
   const c = catOf(i.cat), w = wordFor(c), own = el('input', { type: 'checkbox', checked: !!i.owned }), d = el('dl');
   own.onchange = async () => { await setOwned(i.id, own); if (own.checked && went) went.forEach(x => x.remove()); };
   const put = (k, v) => { if (v) d.append(el('dt', { textContent: k }), el('dd', {}, v)); };
   put('Category', path(c));
-  const names = fieldsFor(c);
+  if (places.length > 1) d.append(el('dt', { textContent: 'Also in' }), ...places.slice(1).map(id => el('dd', { textContent: path(catOf(id)) })));
+  const names = fieldsAt(places);
   for (const f of [...names, ...Object.keys(i.extra || {}).filter(k => !hidden(k) && !names.some(n => same(n, k)))]) put(f, i.extra?.[Object.keys(i.extra).find(k => same(k, f))]);
   for (const [k, l] of GOT) if (k !== '@gone') put(l, k === '@date' ? dateText(i.extra?.[k]) : i.extra?.[k]);
   let went = null; if (goneOf(i)) { put('What happened to it', goneOf(i)); went = [...d.children].slice(-2); }
   put('Price', i.price); put('Description', i.description); put('Notes', i.notes);
   const web = webAddress(i.link); if (!web) put('Link', i.link); else put('Link', el('a', { href: web, target: '_blank', rel: 'noopener', textContent: 'Take a look at ' + i.name }));
   const files = filesOf(i), media = el('div');
-  page(i.id, i.name, backTo(c), el('label', { className: 'check' }, own, w), d, files.length ? h2('Photos and sounds') : null, media,
+  const out = places.slice(1).map(id => catOf(id)).filter(x => secondOnly(x)).map(x => btn('Take out of ' + x.name, async () => { if (await change(s => { const n = itemOf(i.id, s); if (!n) throw Error('That item was removed.'); setAlso(n, alsoIds(n).filter(id => id !== x.id)); touch(n); })) { route(); say(`${i.name} taken out of ${x.name}.`); } }));
+  page(i.id, i.name, backTo(from), el('label', { className: 'check' }, own, w), out.length ? row(...out) : null, d, files.length ? h2('Photos and sounds') : null, media,
     row(link('Edit', `#/i/${i.id}/edit`), btn('Remove', async () => {
       if (!confirm(`Remove ${i.name}?`)) return;
-      if (await change(s => { s.items = s.items.filter(x => x.id !== i.id); s.removed[i.id] = Date.now(); })) { go(catHash(i.cat)); say(i.name + ' removed.'); }
-    }), btn('Add item', () => go('#/add/' + c.id))));
+      if (await change(s => { s.items = s.items.filter(x => x.id !== i.id); s.removed[i.id] = Date.now(); })) { go(catHash(from.id)); say(i.name + ' removed.'); }
+    }), btn('Add item', () => go('#/add/' + from.id))));
   if (files.length) showFiles(files, media);
 }
 /* ---------- photos and sounds ---------- */
@@ -354,16 +382,21 @@ function gotPart(x) {
   } };
 }
 function itemForm(i, start) {
-  const opts = tree();
+  const every = tree(), opts = every.filter(([id]) => id === i?.cat || !secondOnly(catOf(id)));
   if (!opts.length) { focusNext = 'new-cat'; go('#/manage'); return say('You need a category to put this in.'); }
   const typed = { ...(i?.extra || {}) };
-  const name = field('Name', i?.name), cat = field('Category', i?.cat || start || (catOf(lastCat) ? lastCat : opts[0][0]), { options: opts });
+  const name = field('Name', i?.name), cat = field('Category', i?.cat || [start, lastCat].find(id => opts.some(o => o[0] === id)) || opts[0][0], { options: opts });
+  // The extra categories. The main one is left out of the list.
+  const ticks = every.map(([id, p]) => { const b = el('input', { type: 'checkbox', checked: i ? alsoIds(i).includes(id) : id === start && secondOnly(catOf(id)) }); b.onchange = () => draw(); return { id, b, li: el('label', { className: 'check' }, b, p) }; });
+  const also = () => ticks.filter(x => x.b.checked && x.id !== cat.input.value).map(x => x.id);
+  const alsoWrap = el('details', { open: ticks.some(x => x.b.checked) }, el('summary', { textContent: 'Also in' }), ul(ticks.map(x => x.li)));
   const label = el('span'), own = el('input', { type: 'checkbox', checked: !!i?.owned }), box = el('div');
   let extra = [];
   const draw = () => {
     for (const [f, x] of extra) typed[f] = x.value;
     const c = catOf(cat.input.value); label.textContent = wordFor(c);
-    const mine = fieldsFor(c); for (const k of Object.keys(i?.extra || {})) if (!hidden(k) && !mine.some(f => same(f, k))) mine.push(k);
+    for (const x of ticks) x.li.parentNode.hidden = x.id === cat.input.value; alsoWrap.hidden = every.length < 2;
+    const mine = fieldsAt([c.id, ...also()]); for (const k of Object.keys(i?.extra || {})) if (!hidden(k) && !mine.some(f => same(f, k))) mine.push(k);
     extra = mine.map(f => [f, field(f, typed[Object.keys(typed).find(k => same(k, f))])]); box.replaceChildren(...extra.map(x => x[1].wrap));
   };
   cat.input.onchange = draw; draw();
@@ -377,18 +410,18 @@ function itemForm(i, start) {
     if (!files.ready()) return;
     const when = got.date(); if (when === null) return;
     for (const [f, x] of extra) typed[f] = x.value;
-    typed['@date'] = when; typed['@how'] = got.how.value; typed['@from'] = got.from.value; typed['@files'] = files.text; typed['@gone'] = own.checked ? '' : went.value;
+    typed['@date'] = when; typed['@how'] = got.how.value; typed['@from'] = got.from.value; typed['@files'] = files.text; typed['@gone'] = own.checked ? '' : went.value; const more2 = also(); typed['@also'] = more2.length ? JSON.stringify(more2) : '';
     const id = i?.id || uid(), k = cat.input.value, keep = Object.fromEntries(Object.entries(typed).filter(([, v]) => v));
     if (!await change(s => {
       if (!catOf(k, s)) throw Error('That category was removed.');
       let x = itemOf(id, s); if (!x) s.items.push(x = { id, added: Date.now() });
       Object.assign(x, { cat: k, name: name.value, owned: own.checked, price: price.value, description: desc.value, notes: notes.value, link: url.value, extra: keep }); touch(x);
     })) return;
-    lastCat = k;
+    lastCat = k; const seen = more2.includes(start) ? start : k;
     if (i) { go('#/i/' + id); say('Saved.'); }
-    else if (e.submitter?.value === 'more') { itemForm(null, k); view.querySelector('input').focus(); say(name.value + ' added. Ready for the next one.'); }
-    else { focusNext = 'l-' + id; go(catHash(k)); say(name.value + ' added.'); }
-  }, name.wrap, cat.wrap, el('label', { className: 'check' }, own, label), went.wrap, box, got.wrap, files.wrap, price.wrap, desc.wrap, notes.wrap, url.wrap,
+    else if (e.submitter?.value === 'more') { itemForm(null, seen); view.querySelector('input').focus(); say(name.value + ' added. Ready for the next one.'); }
+    else { focusNext = 'l-' + id; go(catHash(seen)); say(name.value + ' added.'); }
+  }, name.wrap, cat.wrap, alsoWrap, el('label', { className: 'check' }, own, label), went.wrap, box, got.wrap, files.wrap, price.wrap, desc.wrap, notes.wrap, url.wrap,
     row(sub(i ? 'Save' : 'Add item'), more, link('Cancel', i ? '#/i/' + i.id : catHash(start)))));
   files.draw();
 }
@@ -398,12 +431,12 @@ function search(c) {
   const q = field('Search for', F.q, { type: 'search' }), out = el('div');
   const draw = tell => {
     const words = F.q.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = state.items.filter(i => (!scope || scope.has(i.cat)) && shows(i, F.show)
-      && (!words.length || (t => words.every(x => t.includes(x)))([i.name, path(catOf(i.cat)), i.description, i.notes, ...Object.entries(i.extra || {}).filter(x => x[0] !== '@files').map(x => x[1]), ...filesOf(i).map(f => f.text)].join(' ').toLowerCase())));
+    const hits = state.items.filter(i => (!scope || isIn(i, scope)) && shows(i, F.show)
+      && (!words.length || (t => words.every(x => t.includes(x)))([i.name, ...placesOf(i).map(id => path(catOf(id))), i.description, i.notes, ...Object.entries(i.extra || {}).filter(x => x[0] !== '@files' && x[0] !== '@also').map(x => x[1]), ...filesOf(i).map(f => f.text)].join(' ').toLowerCase())));
     const parts = []; let left = PAGE * 2;
     for (const [id, p] of tree()) {
       const g = hits.filter(i => i.cat === id).sort(az); if (!g.length || left <= 0) continue;
-      parts.push(h2(p), ul(g.slice(0, left).map(itemLink))); left -= g.length;
+      parts.push(h2(p), ul(g.slice(0, left).map(i => itemLink(i)))); left -= g.length;
     }
     if (!hits.length) parts.push(el('p', { textContent: 'Nothing found.' }));
     if (left < 0) parts.push(el('p', { textContent: `Showing the first ${PAGE * 2} of ${hits.length}.` }));
@@ -440,26 +473,31 @@ function manage(c) {
   const within = inside(c.id), name = field('Name', c.name), word = field('Checkbox label, such as Owned, Read or Watched', wordFor(c));
   const where = field('Keep inside', c.parent || '', { options: [['', 'Nothing, make it a main category'], ...tree(within)] }), sort = field('Order of items', c.sort || 'az', { options: [['az', 'A to Z'], ['new', 'Newest first']] });
   const own = c.fields || [], got = fieldsFor(catOf(c.parent)), nf = field('New field name'); nf.input.id = 'new-field'; nf.wrap.firstChild.htmlFor = 'new-field';
-  const names = line(c).map(x => x.name.toLowerCase()).reverse(), kind = field('Use the fields from a ready-made category', Object.keys(READY).find(k => names.includes(k.toLowerCase())) || Object.keys(READY)[0], { options: Object.keys(READY) });
-  const each = (s, f) => s.items.forEach(i => { if (within.has(i.cat) && i.extra) f(i); });
-  page(c.id + '-manage', 'Manage ' + c.name, backTo(c), within.size > 1 || state.items.some(i => i.cat === c.id) ? row(link('Bulk edit', '#/bulk/' + c.id)) : null,
+  const names = line(c).map(x => x.name.toLowerCase()).reverse(), kind = field('Use the fields from a ready-made category', Object.keys(READY).find(k => READY[k].length && names.includes(k.toLowerCase())) || Object.keys(READY)[0], { options: Object.keys(READY).filter(k => READY[k].length) });
+  const each = (s, f) => s.items.forEach(i => { if (isIn(i, within) && i.extra) f(i); });
+  // True when a category outside this one uses the same field on that item, so its text has to stay.
+  const shared = (i, f) => fieldsAt(placesOf(i).filter(id => !within.has(id))).some(y => same(y, f));
+  const second = el('input', { type: 'checkbox', checked: secondOnly(c), disabled: secondOnly(catOf(c.parent)) });
+  page(c.id + '-manage', 'Manage ' + c.name, backTo(c), within.size > 1 || state.items.some(i => placesOf(i).includes(c.id)) ? row(link('Bulk edit', '#/bulk/' + c.id)) : null,
     h2('Add a subcategory'), addCatForm(c.id, 'subcategory'),
     h2('Settings'), form(() => {
       if (!name.value || !word.value) return say('The name and checkbox label can\'t be blank.');
       const to = where.input.value || null;
       if (twinAt(state, to, name.value, c.id)) { focusNext = null; return say(name.value + ' is already here. To combine them, use Bulk edit.'); }
-      edit((x, s) => { if (to && inside(c.id, s).has(to)) throw Error('You can\'t put a category inside itself. Have portable holes and bags of holding taught you nothing?'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; if (to !== (x.parent || null)) moveCat(s, x.id, to); x.sort = sort.input.value; }, 'Saved.', 'save-set');
-    }, name.wrap, where.wrap, word.wrap, sort.wrap, el('button', { type: 'submit', id: 'save-set', textContent: 'Save settings' })),
+      const main = state.items.filter(i => within.has(i.cat)).length;
+      if (main && (second.checked && !secondOnly(c) || secondOnly(catOf(to)))) { focusNext = null; say(`${plural(main, 'item')} would be left without a main category. Move ${main === 1 ? 'it' : 'them'} somewhere else first.`); return second.focus(); }
+      edit((x, s) => { if (!second.disabled) x.second = second.checked; if (to && inside(c.id, s).has(to)) throw Error('You can\'t put a category inside itself. Have portable holes and bags of holding taught you nothing?'); x.name = name.value; if (word.value !== wordFor(c)) x.word = word.value; if (to !== (x.parent || null)) moveCat(s, x.id, to); x.sort = sort.input.value; }, 'Saved.', 'save-set');
+    }, name.wrap, where.wrap, word.wrap, sort.wrap, el('label', { className: 'check' }, second, 'Only use this as an extra category'), el('button', { type: 'submit', id: 'save-set', textContent: 'Save settings' })),
     h2('Extra fields'), el('p', { textContent: (got.length ? `The category above has you covered. The following fields already exist: ${got.join(', ')}. ` : '') + 'Every item has further fields for how you got it, its price, description, notes, and a link to find it if you don\'t already have one.' }),
     own.length ? ul(own.map(f => el('div', {}, el('strong', { textContent: f }), row(
-      btn('Rename ' + f, () => { const v = norm(prompt('New name for ' + f, f)); if (!v || v === f) return; if (fieldsFor(c).some(y => y !== f && same(y, v))) return say(v + ' is already there.'); edit((x, s) => { x.fields[x.fields.indexOf(f)] = v; each(s, i => { if (f in i.extra) { i.extra[v] = i.extra[f]; delete i.extra[f]; touch(i); } }); }, 'Renamed to ' + v + '.', 'new-field'); }),
-      btn('Delete ' + f, () => { if (confirm(`Delete the field ${f}, and what is typed in it on every item here?`)) edit((x, s) => { x.fields = x.fields.filter(y => y !== f); each(s, i => { if (f in i.extra) { delete i.extra[f]; touch(i); } }); }, f + ' deleted.', 'new-field'); }))))) : null,
+      btn('Rename ' + f, () => { const v = norm(prompt('New name for ' + f, f)); if (!v || v === f) return; if (fieldsFor(c).some(y => y !== f && same(y, v))) return say(v + ' is already there.'); edit((x, s) => { x.fields[x.fields.indexOf(f)] = v; each(s, i => { if (f in i.extra) { i.extra[v] = i.extra[f]; if (!shared(i, f)) delete i.extra[f]; touch(i); } }); }, 'Renamed to ' + v + '.', 'new-field'); }),
+      btn('Delete ' + f, () => { if (confirm(`Delete the field ${f}, and what is typed in it on every item here?`)) edit((x, s) => { x.fields = x.fields.filter(y => y !== f); each(s, i => { if (f in i.extra && !shared(i, f)) { delete i.extra[f]; touch(i); } }); }, f + ' deleted.', 'new-field'); }))))) : null,
     form(() => { const n = kind.input.value, add = READY[n].filter(f => !fieldsFor(c).some(y => same(y, f))); if (!add.length) return say('Nothing to add. Those fields are already here.'); edit(x => { (x.fields ||= []).push(...add); }, add.join(', ') + ' added.', 'new-field'); }, kind.wrap, el('button', { type: 'submit', textContent: 'Add its fields' })),
     form(() => { const v = nf.value.replace(/^@+/, ''); if (!v) return nf.input.focus(); if (fieldsFor(c).some(y => same(y, v))) return say(v + ' is already there.'); edit(x => { (x.fields ||= []).push(v); }, v + ' added.', 'new-field'); }, nf.wrap, el('button', { type: 'submit', textContent: 'Add field' })),
     h2('Import, export or delete'), row(link('Import into ' + c.name, '#/import/' + c.id), btn('Export as a spreadsheet file', () => exportCsv(c)), btn('Delete ' + c.name, async () => {
-      const n = state.items.filter(i => within.has(i.cat)).length, k = within.size - 1;
-      if (!confirm(`Delete ${c.name}${k || n ? `, with ${k ? (k === 1 ? '1 subcategory' : k + ' subcategories') + ' and ' : ''}${plural(n, 'item')}` : ''}? This can't be undone.`)) return;
-      if (await change(s => { const all = inside(c.id, s), t = Date.now(); for (const i of s.items) if (all.has(i.cat)) s.removed[i.id] = t; for (const id of all) s.removed[id] = t; s.items = s.items.filter(i => !all.has(i.cat)); s.cats = s.cats.filter(x => !all.has(x.id)); })) { go(catHash(c.parent)); say(c.name + ' deleted.'); }
+      const n = state.items.filter(i => onlyIn(i, within)).length, k = within.size - 1, stay = state.items.filter(i => isIn(i, within)).length - n;
+      if (!confirm(`Delete ${c.name}${k || n ? `, with ${k ? (k === 1 ? '1 subcategory' : k + ' subcategories') + ' and ' : ''}${plural(n, 'item')}` : ''}?${stay ? ` ${plural(stay, 'item')} will stay in other categories.` : ''} This can't be undone.`)) return;
+      if (await change(s => { dropCats(s, inside(c.id, s)); })) { go(catHash(c.parent)); say(c.name + ' deleted.'); }
     })));
 }
 
@@ -471,9 +509,10 @@ const fieldsIn = (c, s) => { const a = []; for (const x of line(c, s)) for (cons
 /* Puts everything from one category into another, then removes the empty one. */
 function absorb(s, from, into) {
   const a = catOf(from, s), b = catOf(into, s); if (!a || !b || from === into) return;
-  const had = fieldsIn(a, s).filter(f => s.items.some(i => i.cat === from && Object.keys(i.extra || {}).some(k => same(k, f)))), has = fieldsIn(b, s);
+  const had = fieldsIn(a, s).filter(f => s.items.some(i => isIn(i, new Set([from])) && Object.keys(i.extra || {}).some(k => same(k, f)))), has = fieldsIn(b, s);
   addFields(b, had.filter(f => !has.some(y => same(y, f)))); addFields(b, (a.fields || []).filter(f => !fieldsIn(b, s).some(y => same(y, f)))); touch(b);
-  for (const i of s.items) if (i.cat === from) { i.cat = into; touch(i); }
+  if (secondOnly(b, s) && s.items.some(i => i.cat === from)) delete b.second;
+  for (const i of s.items) if (isIn(i, new Set([from]))) { const ids = alsoIds(i).map(id => id === from ? into : id); if (i.cat === from) i.cat = into; setAlso(i, ids); touch(i); }
   for (const k of kids(from, s)) moveCat(s, k.id, into);
   s.cats = s.cats.filter(x => x.id !== from); s.removed[from] = Date.now();
 }
@@ -483,7 +522,7 @@ function moveCat(s, id, to) {
   const twin = twinAt(s, to, c.name, id); if (twin) return absorb(s, id, twin.id);
   const all = inside(id, s), before = fieldsIn(c, s), word = [...line(c, s)].reverse().find(x => x.word)?.word || 'Owned';
   c.parent = to || null;
-  const now = fieldsIn(c, s), used = new Set(s.items.filter(i => all.has(i.cat)).flatMap(i => Object.keys(i.extra || {}).map(k => k.toLowerCase())));
+  const now = fieldsIn(c, s), used = new Set(s.items.filter(i => isIn(i, all)).flatMap(i => Object.keys(i.extra || {}).map(k => k.toLowerCase())));
   addFields(c, before.filter(f => used.has(f.toLowerCase()) && !now.some(y => same(y, f))));
   if (([...line(c, s)].reverse().find(x => x.word)?.word || 'Owned') !== word) c.word = word;
   touch(c);
@@ -497,7 +536,9 @@ function copyCats(s, ids, to) {
       if (c.id === g.id) { n.fields = g.fields.filter(f => !here.some(y => same(y, f))); if (g.word) n.word = g.word; const base = c.name; for (let k = 1; twinAt(s, to, n.name); k++) n.name = base + ' copy' + (k > 1 ? ' ' + k : ''); }
       s.cats.push(touch(n));
     }
-    g.items.forEach((i, k) => s.items.push(touch({ ...i, id: uid(), cat: map.get(i.cat), added: Date.now() + k })));
+    // Items that only have this as an extra category aren't copied. They become part of the copy too.
+    for (const i of s.items) if (!map.has(i.cat) && isIn(i, map)) { setAlso(i, [...alsoIds(i), ...alsoIds(i).map(id => map.get(id))]); touch(i); }
+    g.items.forEach((i, k) => { const n = touch({ ...i, id: uid(), cat: map.get(i.cat), added: Date.now() + k }); setAlso(n, alsoIds(i).map(id => map.get(id) || id)); s.items.push(n); });
   }
 }
 function mergeCats(s, ids, root) {
@@ -512,13 +553,14 @@ let undo = null; // { text, before, at }
 const countOf = (cats, items) => [cats ? (cats === 1 ? '1 category' : cats + ' categories') : '', items ? plural(items, 'item') : ''].filter(Boolean).join(' and ');
 function bulk(c) {
   const all = c ? inside(c.id) : null, cats = tree().filter(([id]) => !c || all.has(id) && id !== c.id).map(([id, p]) => [id, c ? line(catOf(id)).slice(line(c).length).map(x => x.name).join(', ') : p]);
-  const items = c ? state.items.filter(i => i.cat === c.id).sort(az) : [], pickC = new Set(), pickI = new Set();
+  const items = c ? state.items.filter(i => placesOf(i).includes(c.id)).sort(az) : [], pickC = new Set(), pickI = new Set();
   const count = el('p', { textContent: 'Nothing selected.' });
-  const act = field('Action', 'move', { options: [['move', 'Move'], ['copy', 'Copy'], ['merge', 'Merge categories'], ['delete', 'Delete'], ['own', 'Mark as owned'], ['not', 'Mark as not owned'], ['gone', 'Mark as no longer here']] });
+  const act = field('Action', 'move', { options: [['move', 'Move'], ['copy', 'Copy'], ['also', 'Also add to'], ['out', 'Take out of'], ['merge', 'Merge categories'], ['delete', 'Delete'], ['own', 'Mark as owned'], ['not', 'Mark as not owned'], ['gone', 'Mark as no longer here']] });
+  const which = field('Which category', c?.id || '', { options: [['', 'Choose one'], ...tree()] });
   const why = field('What happened to it', WENT[0], { options: WENT });
   const to = field('Move or copy to', '', { options: [['', 'Main categories'], ...tree()] }), root = field('Category to keep', '', { options: [] });
   const shape = () => {
-    const a = act.input.value; to.wrap.hidden = a !== 'move' && a !== 'copy'; root.wrap.hidden = a !== 'merge'; why.wrap.hidden = a !== 'gone';
+    const a = act.input.value; to.wrap.hidden = a !== 'move' && a !== 'copy'; root.wrap.hidden = a !== 'merge'; why.wrap.hidden = a !== 'gone'; which.wrap.hidden = a !== 'also' && a !== 'out';
     const n = countOf(pickC.size, pickI.size); count.textContent = n ? n + ' selected.' : 'Nothing selected.';
     const was = root.input.value; root.input.replaceChildren(...cats.filter(([id]) => pickC.has(id)).map(([id, p]) => el('option', { value: id, textContent: p }))); if (pickC.has(was)) root.input.value = was;
   };
@@ -533,28 +575,43 @@ function bulk(c) {
     const a = act.input.value, C = [...pickC], I = [...pickI], dest = to.input.value || null, keep = root.input.value, n = countOf(C.length, I.length), where = dest ? path(catOf(dest)) : 'the main categories';
     if (!n) return say('Select something first.');
     const T = tops(state, C); let ask = '', done = '', job;
+    const inC = new Set(T.flatMap(id => [...inside(id)])), home = state.items.some(i => inC.has(i.cat)), other = which.input.value;
+    const full = () => { say(`${where} is only used as an extra category. Use Also add to instead.`); act.input.focus(); };
     if (a === 'move' || a === 'copy') {
       if (I.length && !dest) { say('Items need to go in a category. Choose one under Move or copy to.'); return to.input.focus(); }
       if (a === 'move' && T.some(id => under(state, dest, id))) { say('You can\'t put a category inside itself. Have portable holes and bags of holding taught you nothing?'); return to.input.focus(); }
+      if (secondOnly(catOf(dest)) && (home || I.some(id => a === 'copy' || itemOf(id).cat === c.id))) return full();
     }
     if (a === 'move') {
       const clash = T.filter(id => (catOf(id).parent || null) !== dest && (twinAt(state, dest, catOf(id).name, id) || T.some(o => o < id && same(catOf(o).name, catOf(id).name)))).map(id => catOf(id).name);
       ask = `Move ${n} to ${where}?` + (clash.length ? ` Categories with the same name will be combined: ${[...new Set(clash)].join(', ')}.` : ''); done = `Moved ${n} to ${where}.`;
-      job = s => { for (const id of tops(s, C)) moveCat(s, id, dest); for (const i of s.items) if (pickI.has(i.id)) { i.cat = dest; touch(i); } };
+      job = s => { for (const id of tops(s, C)) moveCat(s, id, dest); for (const i of s.items) if (pickI.has(i.id)) { const ids = alsoIds(i); if (i.cat === c.id) { i.cat = dest; setAlso(i, ids); } else setAlso(i, ids.map(id => id === c.id ? dest : id)); touch(i); } };
     } else if (a === 'copy') {
       ask = `Copy ${n} to ${where}?`; done = `Copied ${n} to ${where}.`;
-      job = s => { const list = s.items.filter(i => pickI.has(i.id)); copyCats(s, tops(s, C), dest); list.forEach((i, k) => s.items.push(touch({ ...i, extra: { ...i.extra }, id: uid(), cat: dest, added: Date.now() + k }))); };
+      job = s => { const list = s.items.filter(i => pickI.has(i.id)); copyCats(s, tops(s, C), dest); list.forEach((i, k) => { const n = touch({ ...i, id: uid(), cat: dest, added: Date.now() + k }); setAlso(n, []); s.items.push(n); }); };
+    } else if (a === 'also' || a === 'out') {
+      if (!other) { say('Choose a category first.'); return which.input.focus(); }
+      const at = path(catOf(other)), one = new Set([other]), hit = i => (isIn(i, inC) || pickI.has(i.id)) && placesOf(i).includes(other) === (a === 'out');
+      // The main category can only be taken away when there is another one to be the main one.
+      const can = i => a === 'also' || i.cat !== other || placesOf(i).some(id => id !== other && !secondOnly(catOf(id)));
+      const all = state.items.filter(hit), ok = all.filter(can).length, stuck = all.length - ok;
+      const note = stuck ? ` ${plural(stuck, 'item')} ${stuck === 1 ? 'has' : 'have'} no other main category, so ${stuck === 1 ? 'it' : 'they'} will stay.` : '';
+      if (!ok) return say(stuck ? note.trim() : a === 'also' ? `Everything you selected is already in ${at}.` : `Nothing you selected is in ${at}.`);
+      ask = (a === 'also' ? `Also add ${plural(ok, 'item')} to ${at}?` : `Take ${plural(ok, 'item')} out of ${at}?`) + note; done = a === 'also' ? `Added ${plural(ok, 'item')} to ${at}.` : `Took ${plural(ok, 'item')} out of ${at}.`;
+      const pick = new Set(all.filter(can).map(i => i.id));
+      job = s => { for (const i of s.items) if (pick.has(i.id)) { if (a === 'also') setAlso(i, [...alsoIds(i), other]); else rehome(i, s, one); touch(i); } };
     } else if (a === 'merge') {
       if (I.length) return say('Only categories can be merged. Unselect the items first.');
       if (C.length < 2) return say('Select at least two categories to merge.');
+      if (secondOnly(catOf(keep)) && state.items.some(i => inC.has(i.cat) && i.cat !== keep)) { say(`${path(catOf(keep))} is only used as an extra category, so it can't be the one to keep.`); return root.input.focus(); }
       ask = `Merge ${n} into ${path(catOf(keep))}? The others will be removed, and everything in them will move into it.`; done = `Merged ${n} into ${path(catOf(keep))}.`;
       job = s => mergeCats(s, C.filter(id => catOf(id, s)), keep);
     } else if (a === 'delete') {
-      const gone = new Set(T.flatMap(id => [...inside(id)])), k = state.items.filter(i => gone.has(i.cat) || pickI.has(i.id)).length;
-      ask = `Delete ${countOf(gone.size, k)}? This includes everything inside the categories you selected.`; done = `Deleted ${countOf(gone.size, k)}.`;
-      job = s => { const g = new Set(C.flatMap(id => catOf(id, s) ? [...inside(id, s)] : [])), t = Date.now(), dead = i => g.has(i.cat) || pickI.has(i.id); for (const id of g) s.removed[id] = t; for (const i of s.items) if (dead(i)) s.removed[i.id] = t; s.items = s.items.filter(i => !dead(i)); s.cats = s.cats.filter(x => !g.has(x.id)); };
+      const dead = i => pickI.has(i.id) || onlyIn(i, inC), k = state.items.filter(dead).length, stay = state.items.filter(i => isIn(i, inC) && !dead(i)).length, wide = I.some(id => placesOf(itemOf(id)).length > 1);
+      ask = `Delete ${countOf(inC.size, k)}? This includes everything inside the categories you selected.` + (stay ? ` ${plural(stay, 'item')} will stay in other categories.` : '') + (wide ? ' Items will be deleted from every category they are in. To keep them, use Take out of instead.' : ''); done = `Deleted ${countOf(inC.size, k)}.`;
+      job = s => dropCats(s, new Set(C.flatMap(id => catOf(id, s) ? [...inside(id, s)] : [])), i => pickI.has(i.id));
     } else {
-      const g = new Set(C.flatMap(id => [...inside(id)])), v = a === 'own', hit = i => g.has(i.cat) || pickI.has(i.id), k = plural(state.items.filter(hit).length, 'item'), reason = a === 'gone' ? why.value : '', w = v ? 'owned' : reason ? reason.toLowerCase() : 'not owned';
+      const g = new Set(C.flatMap(id => [...inside(id)])), v = a === 'own', hit = i => isIn(i, g) || pickI.has(i.id), k = plural(state.items.filter(hit).length, 'item'), reason = a === 'gone' ? why.value : '', w = v ? 'owned' : reason ? reason.toLowerCase() : 'not owned';
       ask = `Mark ${k} as ${w}?` + (C.length ? ' This includes everything inside the categories you selected.' : ''); done = `Marked ${k} as ${w}.`;
       job = s => { for (const i of s.items) if (hit(i) && (!!i.owned !== v || goneOf(i) !== reason)) { setHave(i, v, reason); touch(i); } };
     }
@@ -566,7 +623,7 @@ function bulk(c) {
   page('bulk', c ? 'Bulk edit ' + c.name : 'Bulk edit categories', back,
     undo && undo.at === changes ? el('div', {}, el('p', { textContent: undo.text }), row(btn('Undo', takeBack))) : null,
     ...(cats.length ? part(c ? 'Subcategories' : 'Categories', cats, pickC) : []), ...(items.length ? part('Items', items.map(i => [i.id, `${i.name}, ${status(i)}`]), pickI) : []),
-    cats.length || items.length ? el('section', {}, h2('With what you selected'), count, act.wrap, to.wrap, root.wrap, why.wrap, row(btn('Apply', apply, true))) : el('p', { textContent: 'There is nothing here to edit.' }));
+    cats.length || items.length ? el('section', {}, h2('With what you selected'), count, act.wrap, to.wrap, which.wrap, root.wrap, why.wrap, row(btn('Apply', apply, true))) : el('p', { textContent: 'There is nothing here to edit.' }));
 }
 async function takeBack() {
   const u = undo; if (!u || u.at !== changes) return say('That can no longer be undone.');
@@ -602,12 +659,12 @@ async function restoreFiles(files) {
   }
 }
 function exportCsv(c) {
-  const all = c ? inside(c.id) : null, items = state.items.filter(i => !all || all.has(i.cat)), f = [];
-  for (const i of items) for (const k of [...fieldsFor(catOf(i.cat)), ...Object.keys(i.extra || {})]) if (!hidden(k) && !f.some(y => same(y, k))) f.push(k);
+  const all = c ? inside(c.id) : null, items = state.items.filter(i => !all || isIn(i, all)), f = [];
+  for (const i of items) for (const k of [...fieldsAt(placesOf(i)), ...Object.keys(i.extra || {})]) if (!hidden(k) && !f.some(y => same(y, k))) f.push(k);
   const cell = v => /[",\r\n]/.test(v = String(v ?? '')) ? `"${v.replace(/"/g, '""')}"` : v;
   const get = (i, k) => i.extra?.[Object.keys(i.extra).find(y => same(y, k))];
-  const rows = [['Name', 'Category', 'Owned', ...f, ...GOT.map(g => g[1]), 'Price', 'Description', 'Notes', 'Link']];
-  for (const [id, ] of tree()) for (const i of items.filter(x => x.cat === id).sort(az)) rows.push([i.name, line(catOf(id)).map(x => x.name).join('\\'), i.owned ? 'Yes' : 'No', ...f.map(k => get(i, k)), ...GOT.map(g => i.extra?.[g[0]]), i.price, i.description, i.notes, i.link]);
+  const rows = [['Name', 'Category', 'Also in', 'Owned', ...f, ...GOT.map(g => g[1]), 'Price', 'Description', 'Notes', 'Link']];
+  for (const [id, ] of tree()) for (const i of items.filter(x => x.cat === id).sort(az)) rows.push([i.name, line(catOf(id)).map(x => x.name).join('\\'), placesOf(i).slice(1).map(k => line(catOf(k)).map(x => x.name).join('\\')).join('; '), i.owned ? 'Yes' : 'No', ...f.map(k => get(i, k)), ...GOT.map(g => i.extra?.[g[0]]), i.price, i.description, i.notes, i.link]);
   download((c ? c.name.replace(/[^\p{L}\p{N} _-]/gu, '') : APP) + '.csv', '\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv'); say('Spreadsheet file saved.');
 }
 function parseCsv(t) {
@@ -622,7 +679,7 @@ function parseCsv(t) {
   return rows.filter(x => x.some(norm));
 }
 const STD = ['name', 'category', 'owned', 'price', 'description', 'notes', 'link'];
-const ALIAS = { title: 'name', item: 'name', url: 'link', have: 'owned', read: 'owned', watched: 'owned', summary: 'description', 'date acquired': '@date', 'date purchased': '@date', 'purchase date': '@date', 'gift from': '@from' };
+const ALIAS = { 'also in': 'also', title: 'name', item: 'name', url: 'link', have: 'owned', read: 'owned', watched: 'owned', summary: 'description', 'date acquired': '@date', 'date purchased': '@date', 'purchase date': '@date', 'gift from': '@from' };
 function fromCsv(t, assume) {
   const [head, ...rows] = parseCsv(t), used = new Set();
   const map = (head || []).map(h => { const l = norm(h).toLowerCase(), k = STD.includes(l) ? l : ALIAS[l] || GOT.find(g => same(g[1], l))?.[0]; if (!k || used.has(k)) return null; used.add(k); return k; });
@@ -637,7 +694,12 @@ const clean = i => ({ id: norm(i.id) || uid(), cat: i.cat, name: norm(i.name), o
 /* Puts a plain list into a category. Its own Category column becomes subcategories. */
 function addList(s, to, list) {
   const c = catOf(to, s); for (const f of list.fields || []) if (!line(c, s).some(x => (x.fields || []).some(y => same(y, f)))) (c.fields ||= []).push(f);
-  touch(c); list.items.forEach((i, n) => s.items.push(clean({ ...i, id: '', added: Date.now() + n, cat: ensure(s, to, split(norm(i.category))) })));
+  touch(c); list.items.forEach((i, n) => {
+    const x = clean({ ...i, id: '', added: Date.now() + n, cat: ensure(s, to, split(norm(i.category))) });
+    // Extra categories are written as full paths. One that isn't here yet is made.
+    if (norm(i.also)) setAlso(x, norm(i.also).split(';').map(split).filter(a => a.length).map(a => ensure(s, null, a)));
+    s.items.push(x);
+  });
 }
 /* Same text for the same content, whatever order it was saved in. */
 const canon = x => JSON.stringify(x, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(y => [y, v[y]])) : v);
@@ -652,10 +714,12 @@ function merge(s, from) {
     for (const n of theirs) {
       if (!at.has(n.id)) { at.set(n.id, mine.length); mine.push(n); continue; }
       const o = mine[at.get(n.id)], d = n.updated - (o.updated || 0);
+      const keep = d === 0 && (o.second || n.second); // versions before 1.9 drop this setting without changing the date
       if (d > 0 || d === 0 && canon(n) > canon(o)) mine[at.get(n.id)] = n;
+      if (keep) mine[at.get(n.id)].second = true;
     }
   };
-  const cleanCat = c => ({ id: norm(c.id), name: norm(c.name), parent: c.parent ? norm(c.parent) : null, fields: (c.fields || []).map(norm).filter(Boolean), word: norm(c.word), sort: c.sort === 'new' ? 'new' : 'az', updated: +c.updated || 0 });
+  const cleanCat = c => ({ id: norm(c.id), name: norm(c.name), parent: c.parent ? norm(c.parent) : null, fields: (c.fields || []).map(norm).filter(Boolean), word: norm(c.word), sort: c.sort === 'new' ? 'new' : 'az', ...(c.second === true ? { second: true } : {}), updated: +c.updated || 0 });
   s.cats = s.cats.map(cleanCat); s.items = s.items.map(clean);
   join(s.cats, from.cats.filter(c => c && norm(c.id) && norm(c.name)).map(cleanCat));
   join(s.items, from.items.filter(i => i && norm(i.name)).map(clean));
@@ -674,17 +738,21 @@ function merge(s, from) {
         g.sort((a, b) => a.id < b.id ? -1 : 1); const keep = g[0];
         for (const o of g.slice(1)) {
           for (const x of s.cats) if (x.parent === o.id) x.parent = keep.id;
-          swap[o.id] = keep.id; let grew = false;
+          swap[o.id] = keep.id; let grew = false; if (!o.second) delete keep.second;
           for (const f of o.fields) if (!keep.fields.some(y => same(y, f))) { keep.fields.push(f); grew = true; }
           if (grew) keep.updated = Math.max(keep.updated, o.updated) + 1;
         }
         s.cats = s.cats.filter(x => !swap[x.id]); walk(keep.id);
       }
     };
-    walk(null); for (const i of s.items) i.cat = swap[i.cat] || i.cat;
+    walk(null); for (const i of s.items) { i.cat = swap[i.cat] || i.cat; if (i.extra?.['@also']) setAlso(i, alsoIds(i).map(id => swap[id] || id)); }
   };
   twins();
-  const have = new Set(s.cats.map(c => c.id)), lost = s.items.filter(i => !have.has(i.cat));
+  const have = new Set(s.cats.map(c => c.id));
+  for (const i of s.items) { // an extra category that is gone is dropped, and one can step in for a missing main one
+    const ids = alsoIds(i).filter(id => have.has(id)); if (!have.has(i.cat)) i.cat = ids.find(id => !secondOnly(catOf(id, s), s)) || i.cat; if (i.extra?.['@also']) setAlso(i, ids);
+  }
+  const lost = s.items.filter(i => !have.has(i.cat));
   if (lost.length) { const id = ensure(s, null, ['Unsorted'], []); lost.forEach(i => { i.cat = id; }); }
 }
 /* Backups from the first version, which had collections with one level of categories. */
@@ -699,7 +767,7 @@ function upgrade(o) {
 }
 function importPage(c) {
   const file = el('input', { type: 'file', id: 'file', accept: '.json,.csv,application/json,text/csv' }), own = el('input', { type: 'checkbox' });
-  const to = field('Put a list into', c?.id || '', { options: [['', 'A new category named after the file'], ...tree()] });
+  const to = field('Put a list into', c?.id || '', { options: [['', 'A new category named after the file'], ...tree().filter(([id]) => !secondOnly(catOf(id)))] });
   page('import', 'Import', backTo(c), el('p', { textContent: 'You can import a DisplayCase backup file here, or you can import a CSV file. Extra columns are for the needed fields, and a category column will be read as such.' }), form(async () => {
     const x = file.files[0]; if (!x) { say('Choose a file first.'); return file.focus(); }
     try {
