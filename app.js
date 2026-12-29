@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APP = 'DisplayCase', VERSION = '2.0', PAGE = 150;
+const APP = 'DisplayCase', VERSION = '2.1', PAGE = 150;
 /* Public app key from Dropbox. It is not a secret. With no key, syncing is hidden. */
 const DROPBOX_KEY = 'nocfoy25ptg4c9m', SITE = 'https://thecritterpup.github.io/DisplayCase/', FILE = '/displaycase.json';
 /* Ready-made categories offered on first launch, with the extra fields each one starts with. */
@@ -16,7 +16,9 @@ const $ = i => document.getElementById(i), view = $('view');
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 const norm = s => String(s ?? '').trim();
 const same = (a, b) => norm(a).toLowerCase() === norm(b).toLowerCase();
-const az = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+/* A to Z, passing over A, An and The at the start of a name. */
+const collate = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), bare = n => n.replace(/^(?:(?:a|an|the)\s+(?=\S)|['"‘“]+)/i, '');
+const az = (a, b) => collate.compare(bare(a.name), bare(b.name)) || collate.compare(a.name, b.name);
 /* Anything can be typed as a link. It becomes clickable when it looks like a web address. */
 const webAddress = s => { s = norm(s); return /^https?:\/\/\S+$/i.test(s) ? s : /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(s) ? 'https://' + s : null; };
 /* How an item was obtained. Kept with the extra fields under fixed names, so older copies of the app pass them along untouched. */
@@ -221,10 +223,12 @@ const priceOf = i => { const m = /\d[\d,]*(\.\d+)?/.exec(i.price || ''); return 
 const valueOf = (i, f) => { const k = Object.keys(i.extra || {}).find(x => same(x, f)); return k ? i.extra[k] : ''; };
 const inTypes = ids => { const a = new Set(); for (const id of ids) if (catOf(id)) inside(id).forEach(x => a.add(x)); return a; };
 const last2 = (a, b, x, y) => x == null || x === '' ? (y == null || y === '' ? az(a, b) : 1) : y == null || y === '' ? -1 : 0; // blanks go last
+/* A detail can list several things, like "Kindle, Audiobook". Any one of them counts. */
+const holds = (have, want) => same(have, want) || have.split(',').some(x => same(norm(x), want));
 function matches(f) {
   const types = f.types.filter(id => catOf(id)), within = types.length ? inTypes(types) : null, extra = f.status.startsWith('in:') ? f.status.slice(3) : null;
   const named = f.sub ? new Set(state.cats.filter(c => line(c).slice(1).some(x => same(x.name, f.sub))).map(c => c.id)) : null;
-  const a = state.items.filter(i => (!within || isIn(i, within)) && (extra ? placesOf(i).includes(extra) : shows(i, f.status)) && (!named || isIn(i, named)) && f.fields.every(([k, v]) => same(valueOf(i, k), v)));
+  const a = state.items.filter(i => (!within || isIn(i, within)) && (extra ? placesOf(i).includes(extra) : shows(i, f.status)) && (!named || isIn(i, named)) && f.fields.every(([k, v]) => holds(valueOf(i, k), v)));
   if (f.sort === 'new') return a.sort((x, y) => (y.added || 0) - (x.added || 0));
   if (f.sort === 'high' || f.sort === 'low') return a.sort((x, y) => { const p = priceOf(x), q = priceOf(y); return last2(x, y, p, q) || (f.sort === 'high' ? q - p : p - q) || az(x, y); });
   if (f.sort === 'got') { const d = i => { const v = i.extra?.['@date']; return isDay(v) || isYear(v) ? v : ''; }; return a.sort((x, y) => last2(x, y, d(x), d(y)) || (d(y) > d(x) ? 1 : d(y) < d(x) ? -1 : az(x, y))); }
@@ -282,6 +286,9 @@ function results(view) {
 let checking = null;
 function category(c) {
   const p = catOf(c.parent), below = visible(kids(c.id)), items = state.items.filter(i => placesOf(i).includes(c.id) && shows(i, showing)).sort(az);
+  // A category that is mostly one or more numbered series reads in series order.
+  const num = i => parseFloat(valueOf(i, 'Book number')), head = i => valueOf(i, 'Series') || i.name;
+  if (items.filter(i => num(i) >= 0).length * 2 > items.length) items.sort((a, b) => collate.compare(bare(head(a)), bare(head(b))) || (num(a) || 1e9) - (num(b) || 1e9) || az(a, b));
   if (c.sort === 'new') items.sort((a, b) => (b.added || 0) - (a.added || 0));
   if (checking !== c.id) checking = null;
   const word = wordFor(c), on = checking === c.id;
